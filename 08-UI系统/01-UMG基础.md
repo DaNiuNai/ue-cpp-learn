@@ -1,1080 +1,200 @@
-# 8.1 UMG基础
+# 8.1 UMG 基础：Slate 底层、生命周期与布局避坑
 
-> **目标**：了解UMG的核心概念，学会Widget Blueprint的基本操作，熟悉各种UI容器和控件。
+UE5 里做游戏界面用的是 **UMG（Unreal Motion Graphics）**。很多有 C++ 经验的新手把 UMG 当成“拖拽画界面的蓝图工具”，一上手就到处套 `CanvasPanel`、把按钮绑定全塞进 `NativeConstruct()`，结果界面反复开关后按钮点一次触发好几次、列表一多帧率骤降。
 
----
-
-## 目录
-
-1. [UMG是什么](#1-umg是什么)
-2. [UserWidget的概念](#2-userwidget的概念)
-3. [编辑器中创建Widget Blueprint](#3-编辑器中创建widget-blueprint)
-4. [容器面板详解](#4-容器面板详解)
-5. [基础控件详解](#5-基础控件详解)
-6. [锚点Anchors系统](#6-锚点anchors系统)
-7. [ZOrder层级管理](#7-zorder层级管理)
-8. [DPI缩放处理](#8-dpi缩放处理)
+这一节先讲清 UMG 背后的架构，再把 **`UUserWidget` 最容易踩爆的生命周期坑** 和容器选型原则讲透。
 
 ---
 
-## 1. UMG是什么
+## 1. Slate 与 UMG 是什么关系？
 
-### 1.1 基本概念
+UE5 的 UI 体系明确分为两层：
 
-**UMG（Unreal Motion Graphics）** 是虚幻引擎提供的UI制作系统。你可以把它理解为一个"UI编辑器"，让你能够像搭积木一样创建游戏中的各种界面。
-
-| 概念             | 类比生活中的东西                      |
-| ---------------- | ------------------------------------- |
-| UMG              | 整个UI制作工具，就像Photoshop用来做图 |
-| Widget Blueprint | 一个具体的UI界面，就像一张画布        |
-| Widget控件       | 画布上的元素，就像画笔和颜料          |
-| CanvasPanel      | 画布本身，用来放置其他元素            |
-
-### 1.2 UMG能做什么
-
-- 游戏内的HUD（血条、弹药、小地图等）
-- 主菜单界面（开始游戏、设置、退出）
-- 背包/物品栏界面
-- 对话系统界面
-- 设置界面（音量、画质等）
-- 加载画面
-- 任何你在游戏中看到的2D界面
-
-### 1.3 UMG与Slate的关系
-
-`UMG` 是建立在 `Slate` 之上的上层系统。Slate是UE底层的UI框架（纯C++），而UMG在Slate之上提供了可视化编辑器和蓝图支持，让不熟悉C++的人也能轻松制作UI。
-
-```
-┌─────────────────────┐
-│      UMG（可视化）    │  ← 新手学习这个
-├─────────────────────┤
-│   Slate（C++底层）    │  ← 进阶学习这个
-├─────────────────────┤
-│   渲染系统 / 引擎     │
-└─────────────────────┘
+```text
+┌───────────────────────────────────────────────────────────┐
+│  UMG（UWidget / UUserWidget）                              │
+│  · 继承 UObject，受 GC 管理、带反射、支持蓝图与可视化设计器   │
+│  · 负责游戏运行时 UI（HUD、背包、菜单、弹窗）                │
+├───────────────────────────────────────────────────────────┤
+│  Slate（SWidget，如 SButton / STextBlock / SOverlay）      │
+│  · 纯 C++ 底层 UI 框架，不继承 UObject，用 TSharedPtr 管理  │
+│  · UE 编辑器本身的所有面板、菜单栏全都是直接用 Slate 写的     │
+└───────────────────────────────────────────────────────────┘
 ```
 
-### 1.4 关键术语对照表
+关键结论：**UMG 控件本质上是 Slate 控件的 `UObject` 外壳**。每个 `UWidget` 内部都维护着一个 `TSharedPtr<SWidget>`：
 
-| 英文术语  | 中文释义     | 说明                 |
-| --------- | ------------ | -------------------- |
-| Widget    | 控件/部件    | UI的基本组成单元     |
-| Panel     | 面板/容器    | 用来装其他控件的控件 |
-| Blueprint | 蓝图         | UE的可视化脚本系统   |
-| UMG       | 虚幻运动图形 | UE的UI制作系统       |
-| HUD       | 抬头显示     | 游戏进行中显示的界面 |
-| Canvas    | 画布         | 自由布局的容器       |
+- 当你调用 `CreateWidget()` 时，引擎创建了 `UUserWidget` 这个 `UObject` 和里面的控件树（`WidgetTree`）；
+- 当你调用 `AddToViewport()` 时，引擎才真正构建（或重建）底层对应的 Slate 控件树并挂到视口上；
+- 当你调用 `RemoveFromParent()` 时，底层 Slate 控件被销毁释放，但**只要 C++ 里还有 `UPROPERTY()` 指针引用这个 `UUserWidget`，它本身依然活在内存里**，下次还能再次 `AddToViewport()`。
 
-✅ **检查清单 - 1.1~1.4：**
-
-- [ ] 能用自己的话说出UMG是什么
-- [ ] 知道UMG和Slate的关系
-- [ ] 能在脑海中想象UMG/Slate/渲染系统的层次结构
+理解了这一点，下面的生命周期陷阱立刻豁然开朗。
 
 ---
 
-## 2. UserWidget的概念
+## 2. `UUserWidget` 核心生命周期与最大陷阱
 
-### 2.1 UserWidget是什么
+一个 `UUserWidget` 从创建到离场的关键 C++ 虚函数按顺序如下：
 
-`UserWidget` 是UE中所有UI界面的"基类"，它就像是UI的"蓝图"。每一个游戏界面（主菜单、背包、HUD等）都是一个继承自 `UUserWidget` 的类。
-
-```
-你创建一个游戏界面
+```text
+CreateWidget<UMyWidget>()
         │
         ▼
-   UUserWidget（基类）
+NativeOnInitialized()   ← 全生命周期【只调用一次】（WidgetTree 就绪，最适合绑子控件事件）
         │
-        │  继承
-        ▼
-你的具体界面：UMyHUD / UMyMenu / UMyInventory
+AddToViewport() ───────────────────────────┐
+        │                                  │
+        ▼                                  │
+NativePreConstruct(bool IsDesignTime)      │ 每次重新 AddToViewport()
+        │                                  │ 都会再次经过这一段！
+        ▼                                  │
+NativeConstruct()       ← 每次进入视口都调用 │
+        │                                  │
+        ▼                                  │
+NativeTick(...)         ← 每帧调用（尽量别用）│
+        │                                  │
+RemoveFromParent()                         │
+        │                                  │
+        ▼                                  │
+NativeDestruct()        ← 每次离开视口都调用 ┘
 ```
 
-### 2.2 UserWidget的生命周期
+### 最大陷阱：把子按钮绑定写在 `NativeConstruct()` 里
 
-理解Widget的生命周期很关键，很多新手在此犯错：
-
-```
-1. Construct()          ← Widget被创建时调用（蓝图层面）
-2. NativeConstruct()    ← Widget被创建时调用（C++层面）
-      │
-3. 显示在屏幕上
-      │
-4. NativeTick()         ← 每帧调用（如果启用了Tick）
-      │
-5. NativeDestruct()     ← Widget被销毁时调用（C++层面）
-6. Destruct()           ← Widget被销毁时调用（蓝图层面）
-```
-
-### 2.3 一个Widget可以做什么
-
-- **显示信息：** 血量、分数、时间、文字提示等
-- **接收输入：** 按钮点击、文本框输入、滑块拖动等
-- **播放动画：** 界面出现/消失的过渡动画
-- **响应用户操作：** 打开背包、关闭菜单等
-
-### 2.4 直观理解
-
-```
-想象一下手机App：
-┌──────────────────────────────────┐
-│  UserWidget = 整个App的界面      │
-│  ┌────────────────────────────┐  │
-│  │  Panel = 容器（放东西的盒子）│  │
-│  │  ┌──────┐  ┌──────────┐   │  │
-│  │  │Button│  │ TextBlock│   │  │
-│  │  │ 按钮 │  │   文字    │   │  │
-│  │  └──────┘  └──────────┘   │  │
-│  └────────────────────────────┘  │
-└──────────────────────────────────┘
-```
-
-✅ **检查清单 - 2.1~2.4：**
-
-- [ ] 知道UserWidget是所有UI类的基类
-- [ ] 能说出UserWidget生命周期的5个关键函数
-- [ ] 理解"每个界面都是一个UserWidget"
-
----
-
-## 3. 编辑器中创建Widget Blueprint
-
-### 3.1 创建步骤（一步一步跟我做）
-
-**步骤1：打开内容浏览器**
-
-在UE编辑器底部找到"内容浏览器"（Content Browser）面板。如果没有看到，点击菜单栏 `Window → Content Browser` 打开。
-
-**步骤2：选择创建位置**
-
-在内容浏览器左侧的文件夹树中，选择一个文件夹（建议创建一个 `UI` 或 `Widgets` 文件夹来存放UI资源）。
-
-右键点击文件夹空白处 → 选择 `New Folder` → 命名为 `UI`
-
-**步骤3：创建Widget Blueprint**
-
-右键点击 `UI` 文件夹的空白处 → 选择 `User Interface → Widget Blueprint`
-
-```
-右键空白处
-    → User Interface
-        → Widget Blueprint ✓   ← 选这个
-```
-
-**步骤4：命名**
-
-给Widget Blueprint取一个有意义的名字，建议命名规范：
-
-```
-✅ WBP_MainMenu        ← WBP = Widget Blueprint 的缩写，推荐
-✅ WBP_HUD
-✅ WBP_Inventory
-❌ NewWidgetBlueprint1  ← 不要用默认名字
-❌ UI_1                 ← 名字不够清晰
-```
-
-**步骤5：双击打开**
-
-双击刚创建的Widget Blueprint，会打开UMG编辑器。
-
-### 3.2 UMG编辑器界面介绍
-
-打开Widget Blueprint后，你会看到：
-
-```
-┌──────────────────────────────────────────────────────────┐
-│  菜单栏                                                    │
-├────────────┬──────────────────────────┬──────────────────┤
-│  Palette   │                          │    Details       │
-│  控件面板   │     设计器视图            │    细节面板       │
-│  (左侧)    │    (中间)                │    (右侧)        │
-│            │  ┌──────────────────┐   │                  │
-│  常用控件   │  │                  │   │   选中控件的      │
-│  面板容器   │  │   你的UI界面      │   │   所有属性       │
-│  按钮文本   │  │   拖拽布局        │   │                  │
-│  输入框等   │  │                  │   │                  │
-│            │  └──────────────────┘   │                  │
-├────────────┴──────────────────────────┴──────────────────┤
-│  Hierarchy（层级面板）— 显示所有控件的父子关系              │
-└──────────────────────────────────────────────────────────┘
-```
-
-**四个主要面板：**
-
-| 面板名称              | 位置 | 作用                             |
-| --------------------- | ---- | -------------------------------- |
-| Palette（控件面板）   | 左侧 | 列出所有可拖拽的控件，就像工具箱 |
-| 设计器视图            | 中间 | 可视化的界面设计区域，所见即所得 |
-| Details（细节面板）   | 右侧 | 调整选中控件的具体属性           |
-| Hierarchy（层级面板） | 下方 | 显示控件的树形层级关系           |
-
-### 3.3 往界面上添加控件
-
-**方法1：拖拽法（最常用）**
-
-1. 在Palette面板中找到想要的控件（比如 `TextBlock`）
-2. 按住鼠标左键拖拽到设计器视图中
-3. 松开鼠标，控件就出现在界面上了
-
-**方法2：右键添加**
-
-1. 在设计器视图中右键
-2. 在弹出菜单中找到想要的控件类型
-3. 点击添加
-
-### 3.4 选择和移动控件
-
-- **选择控件：** 在设计器视图中点击控件，或者在Hierarchy面板中点击控件名
-- **移动控件：** 选中后直接拖拽
-- **调整大小：** 拖拽控件四周的白色方块（调整手柄）
-- **精确调整：** 在Details面板中修改Position和Size数值
-
-✅ **检查清单 - 3.1~3.4：**
-
-- [ ] 成功创建了一个Widget Blueprint
-- [ ] 知道Palette、设计器、Details、Hierarchy四个面板的位置
-- [ ] 能拖拽一个TextBlock到界面上
-- [ ] 能移动和调整控件大小
-
----
-
-## 4. 容器面板详解
-
-> 容器（Panel）是用来"装"其他控件的控件，是UI布局的基础。
-
-### 4.1 CanvasPanel（画布面板）
-
-**一句话理解：** 最自由的容器，控件可以放在任何位置，就像在一张白纸上画画。
-
-```
-┌──────────────────────────┐
-│  CanvasPanel 画布         │
-│                           │
-│    ┌──┐         ← 可以随便放         │
-│    └──┘                   │
-│               ┌──┐        │
-│               └──┘        │
-│       ┌──┐                │
-│       └──┘                │
-│                           │
-└──────────────────────────┘
-```
-
-**特点：**
-
-- 子控件通过绝对位置定位（X, Y坐标）
-- 也可以使用锚点进行相对定位
-- 最灵活，但也最容易在分辨率变化时出问题
-
-**使用场景：**
-
-- 需要精确控制每个元素位置时
-- 游戏HUD（小地图在右上角，血量在左下角等）
-- Widget Blueprint的默认根容器就是CanvasPanel
-
-**在C++中使用：**
+假设你做了一个背包或暂停菜单，为了省去反复创建的开销，把它缓存为成员变量，打开时 `AddToViewport()`、关闭时 `RemoveFromParent()`：
 
 ```cpp
-// 在C++中创建CanvasPanel
-UCanvasPanel* MyCanvas = NewObject<UCanvasPanel>(this);
-
-// 在C++中创建CanvasPanelSlot（用于设置子控件的位置）
-UCanvasPanelSlot* Slot = Cast<UCanvasPanelSlot>(MyCanvas->AddChild(MyButton));
-if (Slot)
+// ❌ 经典深坑：每次 AddToViewport() 都会再执行一次 NativeConstruct()
+// 第二次打开菜单时，ResumeButton->OnClicked 被重复 AddDynamic，Development 下直接触发 ensure 报错，
+// 且点一次按钮会连续触发多次回调！
+void UMyPauseMenu::NativeConstruct()
 {
-    Slot->SetPosition(FVector2D(100.0f, 200.0f));  // 设置位置 X=100, Y=200
-    Slot->SetSize(FVector2D(300.0f, 50.0f));       // 设置大小 宽300, 高50
+    Super::NativeConstruct();
+
+    if (IsValid(ResumeButton))
+    {
+        ResumeButton->OnClicked.AddDynamic(this, &UMyPauseMenu::OnResumeClicked);
+    }
+}
+
+// ✅ 正确做法：内部子控件（Button / Slider / CheckBox）的一次性事件绑定放进 NativeOnInitialized()
+void UMyPauseMenu::NativeOnInitialized()
+{
+    Super::NativeOnInitialized();
+
+    if (IsValid(ResumeButton))
+    {
+        ResumeButton->OnClicked.AddDynamic(this, &UMyPauseMenu::OnResumeClicked);
+    }
 }
 ```
 
-### 4.2 HorizontalBox（水平盒子）
+**生命周期分工铁律：**
 
-**一句话理解：** 把所有子控件从左到右排成一行。
+| 虚函数 | 调用次数 | 正确用途 |
+| :--- | :--- | :--- |
+| **`NativeOnInitialized()`** | 整个对象存活期**仅一次** | 绑定内部子控件事件（`OnClicked` / `OnValueChanged`）、初始化不会变化的缓存数据 |
+| **`NativePreConstruct(bool IsDesignTime)`** | 编辑器设计器刷新 + 每次 `AddToViewport()` | 按配置刷新文字/颜色/尺寸，实现在设计器里所见即所得（用 `IsDesignTime` 跳过游戏逻辑） |
+| **`NativeConstruct()`** | **每次 `AddToViewport()` 都调用** | 播放入场动画、订阅外部动态对象（如当前 Pawn/Component）的委托、重置临时状态 |
+| **`NativeDestruct()`** | **每次 `RemoveFromParent()` 都调用** | 与 `NativeConstruct()` 成对清理：解绑外部对象委托、清除定时器句柄 |
+| **`NativeTick(...)`** | 显示期间每帧调用 | **尽量不要重写**。UI 刷新应由数据变化事件驱动（见 8.3 节），不要每帧空转 |
 
-```
-┌──────────────────────────────────┐
-│  HorizontalBox 水平盒子          │
-│  ┌──┐  ┌──┐  ┌──┐  ┌──┐        │
-│  │A │→ │B │→ │C │→ │D │  水平排列│
-│  └──┘  └──┘  └──┘  └──┘        │
-└──────────────────────────────────┘
-```
+> 补充：如果一定要在 `NativeConstruct()` 中做某次绑定，必须用 `AddUniqueDynamic` 或在 `NativeDestruct()` 里配对调用 `RemoveDynamic` / `RemoveAll(this)`。
 
-**特点：**
+### `NativePreConstruct` 的正确用法：设计器实时预览防崩
 
-- 子控件自动从左到右排列
-- 可以设置每个子控件的大小比例
-- 自动处理间距和对齐
-
-**使用场景：**
-
-- 技能栏（一排技能图标）
-- 顶部菜单栏
-- 工具栏按钮组
-
-**在C++中使用：**
+如果你写了一个带标题的自定义按钮基类，希望美术在 UMG 设计器里改完 `ButtonLabel` 属性后**不用运行游戏就能立刻看到效果**，就把样式刷新写在 `NativePreConstruct(bool IsDesignTime)` 里：
 
 ```cpp
-// 在C++中创建HorizontalBox
-UHorizontalBox* HBox = NewObject<UHorizontalBox>(this);
-
-// 在C++中创建HorizontalBoxSlot（用于设置填充和间距）
-UHorizontalBoxSlot* Slot = Cast<UHorizontalBoxSlot>(HBox->AddChild(MyButton));
-if (Slot)
+void UMyLabeledButton::NativePreConstruct(bool IsDesignTime)
 {
-    Slot->SetPadding(FMargin(5.0f));           // 设置内边距为5像素
-    Slot->SetHorizontalAlignment(HAlign_Center); // 水平居中对齐
-    Slot->SetVerticalAlignment(VAlign_Center);   // 垂直居中对齐
+    Super::NativePreConstruct(IsDesignTime);
+
+    // 视觉样式刷新：编辑期与运行期都安全执行
+    if (IsValid(LabelText))
+    {
+        LabelText->SetText(ButtonLabel);
+    }
+
+    // ✅ 关键防线：编辑期没有运行中的 PlayerController / GameInstance，涉及游戏世界逻辑必须跳过
+    if (IsDesignTime)
+    {
+        return;
+    }
+
+    // 仅运行期执行的预备逻辑...
 }
 ```
-
-### 4.3 VerticalBox（垂直盒子）
-
-**一句话理解：** 把所有子控件从上到下排成一列。
-
-```
-┌──────┐
-│  A   │  ┐
-├──────┤  │
-│  B   │  │ 垂直排列
-├──────┤  │
-│  C   │  │
-├──────┤  │
-│  D   │  ┘
-└──────┘
-```
-
-**特点：**
-
-- 子控件自动从上到下排列
-- 可以设置每个子控件的大小比例
-- 自动处理间距和对齐
-
-**使用场景：**
-
-- 任务列表
-- 聊天消息列表
-- 设置菜单项列表
-- 背包物品列表
-
-**在C++中使用：**
-
-```cpp
-// 在C++中创建VerticalBox
-UVerticalBox* VBox = NewObject<UVerticalBox>(this);
-
-// 在C++中创建VerticalBoxSlot
-UVerticalBoxSlot* Slot = Cast<UVerticalBoxSlot>(VBox->AddChild(MyButton));
-if (Slot)
-{
-    Slot->SetPadding(FMargin(10.0f));          // 设置内边距为10像素
-    Slot->SetHorizontalAlignment(HAlign_Fill);  // 水平填充
-    Slot->SetVerticalAlignment(VAlign_Center);  // 垂直居中
-}
-```
-
-### 4.4 Overlay（覆盖层）
-
-**一句话理解：** 所有子控件叠在一起，就像一叠透明的纸。
-
-```
-┌─────────────────────┐
-│         C           │ ← 最上层
-│  ┌───────────┐      │
-│  │     B     │      │ ← 中间层
-│  │  ┌─────┐  │      │
-│  │  │  A  │  │      │ ← 最下层
-│  │  └─────┘  │      │
-│  └───────────┘      │
-└─────────────────────┘
-```
-
-**特点：**
-
-- 所有子控件占据相同的空间
-- 后面的控件覆盖在前面的控件之上
-- 适合做层叠效果
-
-**使用场景：**
-
-- 在图片上叠加文字
-- 制作进度条（背景 + 填充 + 文字）
-- 制作按钮（背景图 + 文字）
-- 在角色头顶显示血条和名字
-
-**在C++中使用：**
-
-```cpp
-// 在C++中创建Overlay
-UOverlay* MyOverlay = NewObject<UOverlay>(this);
-
-// 在C++中创建OverlaySlot（设置对齐方式）
-UOverlaySlot* Slot = Cast<UOverlaySlot>(MyOverlay->AddChild(MyWidget));
-if (Slot)
-{
-    Slot->SetHorizontalAlignment(HAlign_Center);  // 水平居中
-    Slot->SetVerticalAlignment(VAlign_Center);    // 垂直居中
-}
-```
-
-### 4.5 WrapBox（自动换行盒子）
-
-**一句话理解：** 子控件从左到右排列，超出宽度后自动换行，就像文字换行一样。
-
-```
-┌───────────────────────┐
-│ ┌──┐ ┌──┐ ┌──┐ ┌──┐  │
-│ │A │ │B │ │C │ │D │  │
-│ └──┘ └──┘ └──┘ └──┘  │
-│ ┌──┐ ┌──┐             │ ← 放不下了，自动换行
-│ │E │ │F │             │
-│ └──┘ └──┘             │
-└───────────────────────┘
-```
-
-**使用场景：**
-
-- 背包网格（自动排列物品图标）
-- 标签列表
-- 技能图标排列
-
-### 4.6 ScrollBox（滚动盒子）
-
-**一句话理解：** 内容超出显示区域时，出现滚动条可以上下滚动查看。
-
-```
-┌───────────┐
-│ 内容1     │  ┐
-│ 内容2     │  │
-│ 内容3     │  │
-│ ██████░░░ │  │ ← 滚动条
-│ 内容4     │  │
-│ 内容5     │  ┘
-└───────────┘
-```
-
-**使用场景：**
-
-- 背包物品列表（物品太多时）
-- 设置界面（选项太多时）
-- 聊天记录
-- 任务日志
-
-### 4.7 GridPanel / UniformGridPanel（网格面板）
-
-**一句话理解：** 把子控件放在一个表格的指定行列位置。
-
-```
-┌────┬────┬────┬────┐
-│0,0 │0,1 │0,2 │0,3 │  ← 第0行
-├────┼────┼────┼────┤
-│1,0 │1,1 │1,2 │1,3 │  ← 第1行
-├────┼────┼────┼────┤
-│2,0 │2,1 │2,2 │2,3 │  ← 第2行
-└────┴────┴────┴────┘
-  ↑    ↑    ↑    ↑
-  0列  1列  2列  3列
-```
-
-- **GridPanel：** 每行每列的大小可以不同
-- **UniformGridPanel：** 所有格子大小一致
-
-**使用场景：**
-
-- 背包界面（规律排列的物品图标）
-- 技能树界面
-- 棋盘游戏界面
-
-### 4.8 容器选择建议
-
-| 需求                     | 推荐容器                     |
-| ------------------------ | ---------------------------- |
-| 自由放置元素（精确位置） | CanvasPanel                  |
-| 水平排列元素             | HorizontalBox                |
-| 垂直排列元素             | VerticalBox                  |
-| 元素要叠在一起           | Overlay                      |
-| 自动换行排列             | WrapBox                      |
-| 内容太多需要滚动         | ScrollBox                    |
-| 网格/表格排列            | GridPanel / UniformGridPanel |
-
-✅ **检查清单 - 4.1~4.8：**
-
-- [ ] 能说出每种容器的主要特点和适用场景
-- [ ] 理解CanvasPanel = 自由画布
-- [ ] 理解HorizontalBox = 左到右，VerticalBox = 上到下
-- [ ] 理解Overlay = 层叠
-- [ ] 知道什么时候用ScrollBox
-- [ ] 能在编辑器中创建和组合使用不同容器
 
 ---
 
-## 5. 基础控件详解
+## 3. 布局容器、分辨率适配与性能避坑
 
-### 5.1 Button（按钮）
+### 不要无脑万物套 `CanvasPanel`
 
-**一句话理解：** 用户点击后触发某种动作的控件。
+新手打开 Widget Blueprint 最常犯的布局毛病，是**每个子 Widget、每个按钮组外面都套一层 `CanvasPanel`**。
 
-```
-┌─────────────────┐
-│    点击我开始      │
-└─────────────────┘
-    ↑ 按下去会触发事件
-```
+- `CanvasPanel` 是自由画布容器，每次布局都要为所有子项解算锚点（Anchors）与偏移量，布局计算成本高于其他容器。
+- UE5 新建 Widget Blueprint 时默认已经**不再自动放置根 `CanvasPanel`**，就是为了引导开发者按需选择更轻量的容器。
 
-**核心属性：**
+常用容器选型速查：
 
-- `Style` — 按钮的视觉样式（普通、悬停、按下、禁用四种状态）
-- `IsEnabled` — 是否可点击
-- `OnClicked` — 点击事件（最重要！在这里写点击后的逻辑）
+| 容器 | 职责与适用场景 |
+| :--- | :--- |
+| **`CanvasPanel`** | 全屏 HUD 顶层定位（左上血条、右上小地图、右下弹药），借助锚点贴边自适应；**不要在局部小控件里层层嵌套** |
+| **`Overlay`** | 多元素层叠（血条底图 + 进度条 + 血量文字、图标 + 冷却遮罩），开销远低于 `CanvasPanel` |
+| **`HorizontalBox` / `VerticalBox`** | 水平/垂直线性排布（菜单按钮列、技能图标栏），配合 `Spacer` 留白与 `Fill`/`Auto` 尺寸规则 |
+| **`SizeBox`** | 强制约束单个子控件的宽/高（如固定图标为 `64×64`、限制弹窗最大宽度） |
+| **`Border`** | 给单个子控件加背景图/纯色底框和统一内边距（`Padding`） |
+| **`ScrollBox`** | 少量内容滚动（规则说明、设置项列表）；条目成百上千时改用 `UListView`（见 8.3 节） |
 
-**常用操作：**
+### 锚点（Anchors）与可见性（`ESlateVisibility`）
 
-```
-1. 设置按钮文字：在Button下面放一个TextBlock子控件
-2. 设置按钮样式：在Details面板 → Appearance → Style
-3. 绑定点击事件：在Details面板 → Events → OnClicked → 点击+
-```
+在 `CanvasPanel` 中放置 HUD 元素时，按分辨率适配需求选两种锚点之一：
+- **单点锚点**（四角/中心）：子控件保持固定像素尺寸，紧贴屏幕对应角落（如小地图贴右上角，记得把 `Alignment` 设为 `(1.0, 0.0)` 让控件向右对齐不跑出屏幕）。
+- **拉伸锚点**（横向/纵向/全屏）：子控件四边距离屏幕边缘保持固定边距，随窗口宽高自动拉伸。
 
-**正确做法：**
+隐藏/显示控件时，`ESlateVisibility` 的 5 个枚举极容易选错：
 
-```
-✅ Button的子控件通常是一个Overlay包裹的TextBlock或Image
-✅ 一定要处理OnClicked事件，空按钮没有意义
-✅ 设置不同状态的样式（Normal/Hovered/Pressed）提升体验
-```
+| `ESlateVisibility` | 是否渲染 | 是否拦截鼠标点击 | 典型用途 |
+| :--- | :---: | :---: | :--- |
+| **`Visible`** | ✅ | ✅ | 可点击的按钮、弹窗遮罩层 |
+| **`SelfHitTestInvisible`** | ✅ | 自身❌，子控件✅ | **全屏 HUD 根容器必选**（背景透明区不挡玩家鼠标点击场景，里面的按钮照常可点） |
+| **`HitTestInvisible`** | ✅ | 自身和子控件全❌ | 纯展示控件（血条、准星、伤害飘字），减少 Slate 命中测试开销 |
+| **`Hidden`** | ❌ | ❌ | 隐藏但**保留原有布局占位空间**（不让旁边的元素位移） |
+| **`Collapsed`** | ❌ | ❌ | 彻底隐藏且**不占布局空间、跳过布局计算**（关闭/隐藏菜单的首选） |
 
-**错误做法：**
+### DPI 缩放与屏幕比例适配
 
-```
-❌ Button放在ScrollBox中但不设置IsFocusable，可能导致滚动误触
-❌ 按钮太小（<32x32像素），手机/触屏用户点不到
-❌ OnClicked事件绑定到重量级操作，导致界面卡顿
-```
+很多新手疑惑：“我在编辑器里画了一个宽 `300px` 的血条，放到 4K 显示器上会不会缩成芝麻大小？”答案是**不会**——UE5 默认启用了 **DPI 缩放规则**（`Edit → Project Settings → Engine → User Interface → DPI Scaling`）：
 
-### 5.2 TextBlock（文本块）
+- 默认规则为 **`Shortest Side`**，曲线基准为 `1080 → 1.0`：在 1080p 屏幕下缩放系数是 `1.0`；到了 2160p（4K）屏幕自动按 `2.0` 放大，到了 720p 窗口自动按 `0.667` 缩小。
+- 因此，**统一按 `1920×1080` 作为设计参考分辨率**，再给边角控件选好 `CanvasPanel` 锚点，就能同时覆盖 720p、1080p、2K、4K 以及 21:9 带鱼屏。
 
-**一句话理解：** 显示一段文字的控件，UI中最基础的显示元素。
+### 大型界面的拆分与渲染缓存意识
 
-```
-┌──────────────────────┐
-│ 这里是显示的文字内容    │
-└──────────────────────┘
-```
-
-**核心属性：**
-
-| 属性                  | 作用                         | 示例             |
-| --------------------- | ---------------------------- | ---------------- |
-| `Text`                | 显示的文字内容               | "玩家名称：小明" |
-| `Font`                | 字体设置（字体、大小、样式） | Size: 24, 粗体   |
-| `Color and Opacity`   | 文字颜色和透明度             | 红色、半透明     |
-| `Justification`       | 文字对齐方式                 | 居中、左对齐     |
-| `Auto Wrap Text`      | 是否自动换行                 | true/false       |
-| `Shadow Offset/Color` | 文字阴影                     | 偏移(1,1) 黑色   |
-
-**代码中更新文字：**
-
-```cpp
-// C++中动态更新TextBlock的文字
-MyTextBlock->SetText(FText::FromString(TEXT("消灭敌人: 5/10")));
-
-// 使用格式化文本（支持占位符）
-MyTextBlock->SetText(FText::Format(
-    NSLOCTEXT("MyUI", "Score", "分数: {0}"),
-    CurrentScore
-));
-```
-
-### 5.3 Image（图片）
-
-**一句话理解：** 显示一张图片（纹理）的控件。
-
-```
-┌──────────────┐
-│              │
-│   🖼️ 图片    │
-│              │
-└──────────────┘
-```
-
-**核心属性：**
-
-| 属性                | 作用                    |
-| ------------------- | ----------------------- |
-| `Brush`             | 设置图片资源（Texture） |
-| `Color and Opacity` | 图片颜色叠加和透明度    |
-| `Brush Size`        | 图片的绘制大小          |
-
-**代码中设置图片：**
-
-```cpp
-// C++中动态更换图片
-// 1. 加载纹理资源
-UTexture2D* MyTexture = LoadObject<UTexture2D>(
-    nullptr,
-    TEXT("/Game/UI/Textures/Icon_Sword")
-);
-
-// 2. 设置到Image控件上
-if (MyTexture && MyImage)
-{
-    MyImage->SetBrushFromTexture(MyTexture);
-}
-```
-
-**常见错误：**
-
-```
-✅ Image的Texture参数需要是导入的纹理资源
-❌ 直接给Image一个Material会显示异常（Image期望Texture，不是Material）
-✅ 用于UI的图片导入时建议设置Compression为"UserInterface2D"
-❌ 用4096x4096的图片做一个小图标（浪费内存！用合适大小的图片）
-```
-
-### 5.4 ProgressBar（进度条）
-
-**一句话理解：** 显示一个0%~100%的进度，常用于血条、经验条、加载进度。
-
-```
-┌──────────────────────────┐
-│████████████░░░░░░░░░░░░░│ ← 60% 进度
-└──────────────────────────┘
-```
-
-**核心属性：**
-
-| 属性                     | 作用                                       |
-| ------------------------ | ------------------------------------------ |
-| `Percent`                | 当前进度值（0.0 ~ 1.0）                    |
-| `Bar Fill Type`          | 填充方向（左到右、右到左、上到下、下到上） |
-| `Fill Color and Opacity` | 填充部分的颜色                             |
-| `Bar Fill Style`         | 填充区域的样式图片                         |
-
-**代码中更新进度：**
-
-```cpp
-// C++中更新血条进度（血量百分比 0.0 ~ 1.0）
-float HealthPercent = CurrentHealth / MaxHealth; // 计算血量百分比
-HealthBar->SetPercent(HealthPercent);            // 设置进度条
-
-// 数值必须保证在 0.0 ~ 1.0 之间
-HealthBar->SetPercent(FMath::Clamp(HealthPercent, 0.0f, 1.0f));
-```
-
-### 5.5 Slider（滑块）
-
-**一句话理解：** 用户拖动滑块来选择一个范围内的数值，常用于音量调节。
-
-```
-●━━━━━━━━○━━━━━━━━━━━━●
-0                       100
-     ↑ 拖动圆点改变值
-```
-
-**核心属性：**
-
-| 属性             | 作用                            |
-| ---------------- | ------------------------------- |
-| `Min Value`      | 最小值                          |
-| `Max Value`      | 最大值                          |
-| `Step Size`      | 步长（每一步的增量，0表示连续） |
-| `Value`          | 当前值                          |
-| `OnValueChanged` | 值改变时触发的事件              |
-
-**在C++中绑定Slider事件：**
-
-```cpp
-// C++中绑定Slider值改变的事件
-MySlider->OnValueChanged.AddDynamic(this, &UMyWidget::OnVolumeChanged);
-
-// 事件处理函数
-void UMyWidget::OnVolumeChanged(float NewValue)
-{
-    UE_LOG(LogTemp, Log, TEXT("音量调整为: %f"), NewValue);
-    // 在这里应用音量设置
-}
-```
-
-### 5.6 EditableText / EditableTextBox（输入框）
-
-**一句话理解：** 让用户可以输入文字的地方，就像网站的登录框。
-
-```
-┌────────────────────────────┐
-│ 在这里输入你的名字...        │
-└────────────────────────────┘
-```
-
-- `EditableText` — 纯文本输入框（无背景框）
-- `EditableTextBox` — 带背景框的文本输入框（更常用）
-
-**使用场景：**
-
-- 输入玩家名字
-- 输入聊天消息
-- 输入IP地址（联机时）
-- 搜索框
-
-### 5.7 CheckBox（复选框）
-
-**一句话理解：** 勾选/不勾选的方框，用于选项的开关。
-
-```
-☐ 全屏模式          ← 未勾选
-☑ 显示帧率          ← 已勾选
-```
-
-**常用属性/事件：**
-
-- `IsChecked` — 当前是否勾选
-- `OnCheckStateChanged` — 勾选状态改变时触发
-
-### 5.8 ComboBox（下拉框）
-
-**一句话理解：** 点击后展开选项列表，从中选择一个。
-
-```
-┌──────────────────────┐
-│ 1920 x 1080     ▼   │ ← 点击展开
-├──────────────────────┤
-│ 1280 x 720           │ ← 选项1
-│ 1920 x 1080 ✓        │ ← 选项2（当前选中）
-│ 2560 x 1440          │ ← 选项3
-└──────────────────────┘
-```
-
-**使用场景：**
-
-- 分辨率选择
-- 画质档位选择
-- 服务器选择
-- 语言选择
-
-### 5.9 控件选择速查表
-
-| 你想实现的效果         | 用什么控件            |
-| ---------------------- | --------------------- |
-| 显示一段文字           | TextBlock             |
-| 显示一张图片           | Image                 |
-| 让玩家点击             | Button                |
-| 显示进度（血条、经验） | ProgressBar           |
-| 让玩家调节数值         | Slider                |
-| 让玩家输入文字         | EditableTextBox       |
-| 勾选/开关选项          | CheckBox              |
-| 下拉选择               | ComboBox              |
-| 显示长文字（可滚动）   | ScrollBox + TextBlock |
-
-✅ **检查清单 - 5.1~5.9：**
-
-- [ ] 能在编辑器中创建Button、TextBlock、Image、ProgressBar、Slider
-- [ ] 知道每个控件的核心属性和作用
-- [ ] 理解ProgressBar的Percent范围是0.0~1.0
-- [ ] 能在C++代码中更新TextBlock和ProgressBar
+- **按功能拆分成独立子 `UserWidget`**：不要把血条、小地图、任务栏、聊天框全堆进同一个 `WBP_MainHUD` 里。拆成 `WBP_HealthBar`、`WBP_MiniMap` 等独立子 Widget，既方便多人并行协作，也便于按模块复用。
+- **静态复杂区域用 `InvalidationBox`**：对于内容极少变化但元素极多的静态面板（例如复杂装饰边框、固定属性说明页），套一层 `InvalidationBox` 可以缓存其 Slate 顶点几何，跳过每帧重绘计算；**但频繁变动的元素（如每帧跳动的倒计时）不要放进 `InvalidationBox`**，否则反复失效重建反而更慢。
 
 ---
 
-## 6. 锚点（Anchors）系统
+## 4. 顺带一提：UE5 的 `CommonUI` 插件是什么？
 
-### 6.1 什么是锚点
+在官方 Lyra 示例和商业跨平台项目里，你常会听到 **`CommonUI`**（`Edit → Plugins` 内置官方插件）。它不是用来取代 UMG 的，而是**建在 UMG 之上的生产级扩展框架**，主要解决原生 UMG 在多端开发时的三个痛点：
 
-**一句话理解：** 锚点决定了一个控件"黏在"父容器的哪个位置，以及在窗口大小变化时控件如何伸缩。
+1. **键鼠与手柄无缝切换**：一套按钮样式与提示图标，检测到手柄输入自动把 `[E]` 换成 Xbox `X` / PS `□`。
+2. **界面焦点路由栈**：用 `UCommonActivatableWidget` 和容器栈自动管理弹窗入栈/出栈时的输入焦点和返回键行为。
+3. **统一样式资产**：用 `UCommonButtonStyle`、`UCommonTextStyle` 全局复用字体和按钮皮肤，避免美术改一个字号要翻遍 50 个蓝图。
 
-```
-┌──────────────────────────────────────┐
-│●                  ●                  ●│ ← 左上、中上、右上锚点
-│                                       │
-│                                       │
-│●                  ●                  ●│ ← 左中、居中、右中锚点
-│                                       │
-│                                       │
-│●                  ●                  ●│ ← 左下、中下、右下锚点
-└──────────────────────────────────────┘
-```
-
-### 6.2 锚点的两个作用
-
-锚点同时控制两件事：
-
-**作用1：位置锁定**
-
-- 控件相对于父容器的哪个点保持固定距离
-- 例如：锚点设为右上角 → 控件始终在右上角
-
-**作用2：大小伸缩**
-
-- 当父容器大小改变时，控件如何跟着缩放
-- 例如：锚点设为上下拉伸 → 控件高度随父容器变化
-
-### 6.3 常用锚点预设
-
-在编辑器中选择控件后，可以在Details面板的Anchors下拉菜单中看到这些预设：
-
-| 预设           | 图示   | 行为                     | 典型用途         |
-| -------------- | ------ | ------------------------ | ---------------- |
-| 左上角固定     | ●⬜⬜  | 固定在左上角，大小不变   | Logo图标         |
-| 右上角固定     | ⬜⬜●  | 固定在右上角，大小不变   | 小地图、关闭按钮 |
-| 居中固定       | ⬜●⬜  | 固定在屏幕中央，大小不变 | 暂停菜单         |
-| 水平拉伸（顶） | ●⬜→●  | 固定顶部，左右拉伸       | 顶部状态栏       |
-| 水平拉伸（底） | ●⬜→●  | 固定底部，左右拉伸       | 底部技能栏       |
-| 全屏拉伸       | ●→●→●  | 四角和四边都拉伸         | 全屏背景图       |
-| 比例定位       | 自定义 | 按百分比定位和缩放       | 精确响应式布局   |
-
-### 6.4 直观理解锚点
-
-```
-假设一个控件锚点设置为"右上角"：
-
-窗口 1920x1080               窗口 1280x720
-┌─────────────┐              ┌─────────┐
-│         ┌──┐│              │     ┌──┐│
-│         │控││              │     │控││  ← 始终在右上角
-│         └──┘│              │     └──┘│
-│             │              │         │
-└─────────────┘              └─────────┘
-控件距右边100px              控件距右边100px
-控件距上边50px               控件距上边50px
-```
-
-### 6.5 手动设置锚点（精确控制）
-
-在Details面板中，找到 `Anchors` 属性：
-
-```
-Anchors:
-  Minimum: X=0.0, Y=0.0    ← 锚点最小位置（左上角参考点）
-  Maximum: X=1.0, Y=1.0    ← 锚点最大位置（右下角参考点）
-
-如果Minimum和Maximum相同 → 只控制位置，不控制大小（点锚点）
-如果Minimum和Maximum不同 → 同时控制位置和拉伸大小（区域锚点）
-```
-
-**示例1：固定在左上角，大小不变**
-
-```
-Minimum: (0.0, 0.0)
-Maximum: (0.0, 0.0)
-→ 锚点是一个点，控件大小不变
-```
-
-**示例2：横向拉伸，纵向固定**
-
-```
-Minimum: (0.0, 0.0)
-Maximum: (1.0, 0.0)
-→ 锚点是一条水平线，控件宽度随父容器变化
-```
-
-### 6.6 新手常见锚点问题
-
-```
-✅ 血条应该用水平拉伸锚点，这样不同分辨率下宽度都合适
-❌ 血条用固定位置锚点 → 分辨率变了血条可能跑到屏幕外面去
-✅ 小地图用右上角固定锚点
-✅ 对话框用居中固定锚点
-✅ 背景图用全屏拉伸锚点
-```
-
-✅ **检查清单 - 6.1~6.6：**
-
-- [ ] 理解锚点的两个作用：位置 + 大小
-- [ ] 知道常用锚点预设（左上、居中、右上、拉伸等）
-- [ ] 能在编辑器中设置和修改控件的锚点
-- [ ] 理解Minimum和Maximum的含义
-- [ ] 知道点锚点和区域锚点的区别
+**学习路线建议**：先用本章的原生 UMG 把 `UUserWidget` 生命周期、`BindWidget` 和事件驱动吃透；以后做主机/PC 双端正式项目时，迁移到 `CommonUI` 会非常顺滑。
 
 ---
 
-## 7. ZOrder层级管理
+## 自测检查
 
-### 7.1 什么是ZOrder
+合上页面，确认你能清楚回答下面 4 个问题：
 
-**一句话理解：** ZOrder决定了控件之间的"前后"关系，ZOrder越大的控件显示在越前面（越靠近观众）。
-
-```
-想象一叠扑克牌：
-        ┌───┐
-        │ A │  ZOrder=2  ← 最上面（看得最清楚）
-    ┌───┼───┤
-    │ B │   │  ZOrder=1  ← 中间
-┌───┼───┤   │
-│ C │   │   │  ZOrder=0  ← 最下面（可能被遮挡）
-└───┘   │   │
-        └───┘
-```
-
-### 7.2 ZOrder的使用方法
-
-**在编辑器中设置：**
-
-1. 选中一个控件
-2. 在Details面板中找到 `ZOrder` 属性
-3. 输入数值（默认是0）
-
-**在Hierarchy面板中调整：**
-
-在Hierarchy面板中，列表从上到下的顺序就是ZOrder从大到小的顺序：
-
-- 列表顶部的控件 → ZOrder最大 → 显示在最前面
-- 列表底部的控件 → ZOrder最小 → 显示在最后面
-
-**拖拽调整：** 直接在Hierarchy面板中上下拖拽控件名字来调整顺序
-
-### 7.3 ZOrder的实际应用
-
-```
-游戏暂停界面的ZOrder设计：
-
-ZOrder 100  ← 暂停菜单面板（最上面，确保可见）
-ZOrder 50   ← 设置子面板（弹出时在菜单之上）
-ZOrder 10   ← 对话框面板
-ZOrder 0    ← HUD（最底层，菜单打开后被遮挡）
-```
-
-### 7.4 CanvasPanel中的ZOrder
-
-在CanvasPanel中，ZOrder的值直接决定渲染顺序：
-
-```cpp
-// C++中设置CanvasPanel子控件的ZOrder
-UCanvasPanelSlot* Slot = Cast<UCanvasPanelSlot>(MyCanvas->AddChild(MyWidget));
-if (Slot)
-{
-    Slot->SetZOrder(10); // 较大的ZOrder值 → 显示在前面
-}
-```
-
-### 7.5 注意事项
-
-```
-✅ 重要的弹窗/对话框应该设置较大的ZOrder
-✅ 始终可见的HUD元素可以设较小的ZOrder
-❌ 不要给所有控件都随机设ZOrder → 会导致显示混乱
-✅ 使用有意义的ZOrder命名区间（例如：0-9背景层，10-49游戏UI层，50-99弹出层，100+系统层）
-```
-
-✅ **检查清单 - 7.1~7.5：**
-
-- [ ] 理解ZOrder大 = 显示在前面
-- [ ] 知道如何在编辑器和代码中设置ZOrder
-- [ ] 能用Hierarchy面板调整控件顺序
-
----
-
-## 8. DPI缩放处理
-
-### 8.1 什么是DPI缩放
-
-**一句话理解：** DPI缩放就是让你的UI在不同分辨率和不同大小的屏幕上看起来都一样好。
-
-```
-问题场景：
-- 你做了一个UI，在1920x1080的屏幕上很好看
-- 但在4K屏幕（3840x2160）上，UI变得非常小
-- 或者在1366x768的笔记本上，UI又变得特别大
-
-DPI缩放就是解决这个问题的！让UI在任何屏幕上看起来大小都合适。
-```
-
-### 8.2 UE中的DPI缩放设置
-
-**项目设置中的DPI曲线：**
-
-1. 打开 `Edit → Project Settings`
-2. 搜索 `DPI`
-3. 找到 `Engine → User Interface → DPI Scaling`
-4. 设置 `DPI Scale Rule` 和 `DPI Curve`
-
-```
-主要设置选项：
-┌──────────────────────────────────────────────┐
-│ DPI Scale Rule：                             │
-│   - Shortest Side：基于屏幕短边计算缩放       │
-│   - Longest Side：基于屏幕长边计算缩放        │
-│   - Horizontal：基于水平分辨率计算缩放        │
-│   - Vertical：基于垂直分辨率计算缩放          │
-│   - Custom：使用自定义DPI曲线                 │
-└──────────────────────────────────────────────┘
-```
-
-### 8.3 推荐设置（开箱即用）
-
-对于新手，推荐使用以下设置：
-
-```
-DPI Scale Rule: Shortest Side
-→ 以1080p（1920x1080，短边1080）为基准
-→ 在720p屏幕上，UI会等比缩小
-→ 在4K屏幕上，UI会等比放大
-```
-
-### 8.4 DPI对实际开发的影响
-
-**UI素材准备：**
-
-```
-✅ UI图片素材建议以1080p为基准分辨率制作
-✅ 矢量图形比位图更适合做UI（缩放不失真）
-❌ 不要以720p做UI素材然后在4K下显示（会模糊）
-✅ Slate Brush的DrawAs属性可以设置缩放行为
-```
-
-**字体处理：**
-
-```
-✅ 选择合适的字号（有意识考虑不同屏幕）
-✅ 使用TextBlock的Auto Wrap功能适应不同宽度
-✅ Font的Size属性支持根据DPI自动调整
-```
-
-**代码中处理DPI：**
-
-```cpp
-// 获取当前的DPI缩放比例
-float DPIScale = GetGameInstance()
-    ? GetGameInstance()->GetDPIScaleFactorForScreenResolution()
-    : 1.0f;
-
-// 根据DPI调整UI元素大小
-float AdjustedSize = BaseSize * DPIScale;
-```
-
-### 8.5 测试不同分辨率
-
-在编辑器中可以直接测试不同分辨率的显示效果：
-
-1. 在UMG编辑器右上角找到分辨率预览下拉框
-2. 选择不同的分辨率（如1280x720, 1920x1080, 3840x2160）
-3. 观察你的UI在不同分辨率下的表现
-4. 调整锚点和布局直到所有分辨率都满意
-
-```
-建议测试的分辨率：
-1. 1280 x 720   ← 最小常见分辨率
-2. 1920 x 1080  ← 标准分辨率（开发基准）
-3. 2560 x 1440  ← 2K
-4. 3840 x 2160  ← 4K
-```
-
-✅ **检查清单 - 8.1~8.5：**
-
-- [ ] 理解为什么需要DPI缩放
-- [ ] 知道项目设置中的DPI Scale Rule选项
-- [ ] 了解Shortest Side策略的含义
-- [ ] 能在编辑器预览不同分辨率下的UI效果
-- [ ] 知道UI素材应该以什么分辨率为基准制作
-
----
-
-## 本章总结
-
-到这里，你应该已经能够：
-
-1. 知道UMG是什么以及它在UE中的定位
-2. 在编辑器中创建和管理Widget Blueprint
-3. 使用各种容器（CanvasPanel、HorizontalBox、VerticalBox、Overlay等）进行布局
-4. 使用基础控件（Button、TextBlock、Image、ProgressBar等）构建界面
-5. 通过锚点系统实现响应式UI
-6. 管理控件的显示层级（ZOrder）
-7. 处理不同屏幕分辨率的DPI缩放
-
-**下一步：** [02-CPP创建与使用Widget](./02-CPP创建与使用Widget.md) —— 如何在C++代码中创建和控制UI界面。
+- [ ] UMG 和 Slate 是什么关系？调用 `RemoveFromParent()` 后，C++ 里用 `UPROPERTY()` 保存的 `UUserWidget` 指针会立刻失效吗？
+- [ ] `NativeOnInitialized()` 和 `NativeConstruct()` 的核心区别是什么？把 `Button->OnClicked.AddDynamic` 写在 `NativeConstruct()` 里在什么场景下会出 Bug？
+- [ ] 为什么 UE5 不建议在每个子 Widget 里都套一层 `CanvasPanel`？给一个“图标 + 数字角标”的小格子做排版，应该优先用什么容器？
+- [ ] 全屏 HUD 的根容器应该设为 `Visible` 还是 `SelfHitTestInvisible`？关闭一个复用中的暂停菜单，设为 `Hidden` 和 `Collapsed` 有什么区别？

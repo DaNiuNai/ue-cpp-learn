@@ -1,402 +1,155 @@
-# 7.1 Enhanced Input System 概述
+# 7.1 Enhanced Input 概述：为什么 UE5 废弃了旧输入系统
 
-> **目标**：理解什么是Enhanced Input System，它为什么取代了旧输入系统，以及它的核心工作原理。
+在 UE4 和早期 UE5 中，处理玩家输入靠的是 Project Settings 里的 `Action Mappings` 和 `Axis Mappings`（旧输入系统）。从 UE 5.1 起，这套系统已被官方正式标记为 **Deprecated（已废弃）**，**Enhanced Input（增强输入系统）**成为 UE5 唯一推荐的标准输入方案。
 
----
-
-## 为什么需要 Enhanced Input System？
-
-在UE5之前，UE使用了一套被称为"旧输入系统"（Legacy Input System）的方案。虽然它能工作，但随着游戏越来越复杂，问题也越来越明显：
-
-### 旧输入系统的痛点
-
-| 痛点           | 描述                                                                     | 影响                             |
-| -------------- | ------------------------------------------------------------------------ | -------------------------------- |
-| **硬编码键位** | 输入绑定用 `ActionMappings` 和 `AxisMappings` 写在 `DefaultInput.ini` 里 | 玩家无法改键，改键需要改配置文件 |
-| **耦合严重**   | C++代码直接依赖具体的按键名 `"Jump"` `"MoveForward"`                     | 改一个输入名需要全局搜索替换     |
-| **无优先级**   | 多个输入响应同时触发时，无法控制谁"赢"                                   | 开车时还能开枪，分不清上下文     |
-| **无组合键**   | 不支持 `Shift+E` `Ctrl+W` 这类组合键                                     | 键位不够用，只能妥协             |
-| **手柄支持差** | 键盘/鼠标/手柄的处理逻辑混在一起                                         | 想做好手柄体验需要写大量代码     |
-| **无输入修饰** | 无法在数据层面处理死区、平滑、缩放                                       | 每个项目都要手写这些逻辑         |
-
-> **一句话总结旧输入系统的问题**：它把"物理按键"和"游戏动作"绑死在一起，缺乏中间层来做灵活映射。
-
-### Enhanced Input System 的解决方案
-
-Enhanced Input System 在"物理按键"和"游戏动作"之间加入了**多层抽象**：
-
-```
-旧输入系统:
-  按键 ──────────────────────────→ 游戏函数
-  (直接绑定，无中间层)
-
-Enhanced Input System:
-  按键 → InputMappingContext → InputAction → 游戏函数
-         (灵活映射层)        (语义化动作)
-```
+这一节先讲清旧输入系统到底死在哪里，再理顺 Enhanced Input 的完整数据管线与上下文优先级机制。
 
 ---
 
-## 核心三件套
+## 1. 为什么 UE5 强制淘汰旧输入系统？
 
-Enhanced Input System 由三个核心概念组成。缺一不可。
+旧输入系统最大的问题，是把**物理按键**、**输入加工逻辑**和**游戏动作**全揉在了一起。项目稍微复杂一点，就会撞上下面四堵墙：
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  Enhanced Input System 核心三件套                 │
-├─────────────────┬─────────────────┬───────────────────────────────┤
-│  InputAction    │ InputMapping    │ EnhancedInputComponent        │
-│  (输入动作)      │ Context (映射   │ (增强输入组件)                 │
-│                 │  上下文)        │                               │
-├─────────────────┼─────────────────┼───────────────────────────────┤
-│ "我要做什么"     │ "哪个按键触发它"  │ "谁来接收输入"                 │
-│                 │                 │                               │
-│ 例如: 跳跃、射击 │ 例如: 空格键→跳跃 │ 例如: 玩家角色                  │
-│ 移动、交互       │ W键→向前移动     │                               │
-│                 │ 手柄A键→跳跃     │                               │
-├─────────────────┼─────────────────┼───────────────────────────────┤
-│ 数据资产         │ 数据资产          │ C++类                        │
-│ (uasset文件)    │ (uasset文件)     │ UEnhancedInputComponent     │
-└─────────────────┴─────────────────┴───────────────────────────────┘
-```
+| 工程需求 | 旧输入系统（Legacy Input） | Enhanced Input |
+| :--- | :--- | :--- |
+| **操作模式切换**（步行 / 开车 / 菜单） | 没有上下文概念，只能靠一堆 `if (bInVehicle)`、`if (bInMenu)` 到处挡分支 | 多套 `InputMappingContext` 动态叠栈，按优先级自动拦截覆盖 |
+| **复合操作**（长按、双击、组合键 Ctrl+C） | 全部手写计时器与状态布尔，逻辑散落在角色代码里 | 内置 `Hold`、`Tap`、`Pulse`、`Chorded Action` 触发器，数据资产直接配 |
+| **信号预处理**（摇杆死区、灵敏度、平滑） | 每个项目自己手写死区过滤和轴反转代码 | 内置 `DeadZone`、`Negate`、`Scalar`、`Smooth` 等可链式组合的修饰器 |
+| **代码绑定安全性** | 按字符串绑定 `BindAction("Jump", ...)`，拼错字母编译不报错，运行时静默失效 | 绑定强类型资产指针 `UInputAction*`，编译期与引用关系清晰可查 |
 
-### 1. InputAction（输入动作）
-
-```
-┌──────────────────────────┐
-│     InputAction          │
-│                          │
-│  "跳跃" 是一个动作        │
-│  "开火" 是一个动作        │
-│  "移动" 是一个动作        │
-│                          │
-│  动作与按键无关！          │
-│  一个动作可以被多个按键触发  │
-└──────────────────────────┘
-```
-
-- **是什么**：一个数据资产（`.uasset`文件），代表一个"游戏中的动作"。
-- **关键属性**：`ValueType` —— 这个动作产生的值的类型。
-  - `Bool`：开关型，如跳跃（按下/松开）
-  - `Axis1D`：一维轴，如油门（0~1之间）
-  - `Axis2D`：二维轴，如移动方向（X, Y）
-  - `Axis3D`：三维轴，少数情况使用
-- **与按键无关**：InputAction 不知道自己会被哪个按键触发。它只定义了"我要做什么"。
-
-### 2. InputMappingContext（输入映射上下文）
-
-```
-┌──────────────────────────────────────┐
-│     InputMappingContext              │
-│                                      │
-│  这是"绑定的容器"，把按键和动作连起来   │
-│                                      │
-│  ┌─────────────┐   ┌──────────────┐  │
-│  │ 按键：空格键  │ → │ 动作：跳跃    │  │
-│  │ 按键：W键    │ → │ 动作：向前移动 │  │
-│  │ 按键：左键   │ → │ 动作：开火    │  │
-│  │ 手柄：A键   │ → │ 动作：跳跃    │  │
-│  └─────────────┘   └──────────────┘  │
-│                                      │
-│  可以叠加多个Context，有优先级          │
-└──────────────────────────────────────┘
-```
-
-- **是什么**：一个数据资产，它把"物理按键"映射到"InputAction"。
-- **核心作用**：你可以让同一个按键（如空格）映射到不同的 Context 中的不同动作。
-- **可叠加**：可以同时激活多个 Context，优先级高的覆盖优先级低的。
-- **场景举例**：
-  - `IMC_Default` —— 默认移动、跳跃、开火（优先级0）
-  - `IMC_Vehicle` —— 开车时的操作（优先级10，覆盖默认移动）
-  - `IMC_UI` —— 菜单中的操作（优先级100，屏蔽游戏输入）
-
-### 3. UEnhancedInputComponent（增强输入组件）
-
-```
-┌──────────────────────────────────────────┐
-│     UEnhancedInputComponent              │
-│                                          │
-│  继承自 UInputComponent                   │
-│  是连接 InputAction 和 C++ 函数的桥梁      │
-│                                          │
-│  BindAction(跳跃Action, 按下事件, &Xxx::OnJump)  │
-│                     ↓                    │
-│  当"跳跃Action"被触发时 → 调用 OnJump()   │
-└──────────────────────────────────────────┘
-```
-
-- **是什么**：一个C++类，是 `UInputComponent` 的子类。
-- **核心方法**：`BindAction()` —— 把一个 InputAction 绑定到一个 C++ 回调函数。
-- **事件类型**：通过 `ETriggerEvent` 枚举区分"按下""松开""按住"等不同阶段。
+一句话概括：**旧系统直接把“物理键”连到“C++ 函数”；Enhanced Input 在中间插入了可热插拔的映射层、数值加工层和触发状态机。**
 
 ---
 
-## 数据流向全貌
+## 2. 核心数据流与四大积木
 
-下面是一套完整的输入数据流向，从物理按键按下到C++函数被调用：
+从玩家按下键盘或推摇杆，到你的 C++ 回调函数被执行，整条管线分为六个阶段：
 
+```text
+硬件输入（键盘 / 鼠标 / 手柄 FKey）
+        │
+        ▼
+InputMappingContext (IMC)   ← 按键映射到动作 + 多套上下文按优先级叠栈
+        │
+        ▼
+Modifiers（修饰器管线）      ← 数值变换：死区、取反、轴交换(Swizzle)、缩放、平滑
+        │
+        ▼
+Triggers（触发器状态机）     ← 条件判定：按下、松开、按住、长按(Hold)、连点、组合键
+        │
+        ▼
+InputAction (IA)            ← 语义化的抽象动作资产（定义 ValueType：Bool/1D/2D/3D）
+        │
+        ▼
+UEnhancedInputComponent     ← 通过 BindAction 将 IA + ETriggerEvent 路由到 C++ 回调
 ```
-玩家按下 W 键
-    │
-    ▼
-┌──────────────────────────────────────────────────────────────┐
-│  操作系统                                                      │
-│  检测到 "W 键被按下" 的硬件事件                                   │
-└──────────────────────────┬───────────────────────────────────┘
-                           │
-                           ▼
-┌──────────────────────────────────────────────────────────────┐
-│  UE 引擎层                                                    │
-│  将硬件事件转换为 UE 的 FKey 结构体                              │
-│  FKey = "W"                                                   │
-└──────────────────────────┬───────────────────────────────────┘
-                           │
-                           ▼
-┌──────────────────────────────────────────────────────────────┐
-│  Enhanced Input System（增强输入系统）                          │
-│                                                              │
-│  ① 查找当前激活的 InputMappingContext                         │
-│     "IMC_Default 是激活的吗？是。"                              │
-│                                                              │
-│  ② 在 Context 中查找匹配的键绑定                               │
-│     "W 键 → 映射到了 IA_Move 动作"                             │
-│                                                              │
-│  ③ 应用修饰器（Modifier）对输入值进行加工                       │
-│     "应用 DeadZone 修饰器，过滤掉小于 0.1 的微小输入"            │
-│     "应用 SwizzleInputAxis 修饰器，交换 X/Y 轴"                │
-│                                                              │
-│  ④ 应用触发器（Trigger）判断是否应该触发这个动作                 │
-│     "触发器类型是 Pressed，按键刚按下，触发！"                   │
-│     （如果是 Hold，需要持续按下足够时间才触发）                    │
-│                                                              │
-│  ⑤ 计算最终的输入值                                            │
-│     Bool类型 → true/false                                     │
-│     Axis1D类型 → 0.0 ~ 1.0                                   │
-│     Axis2D类型 → FVector2D(X, Y)                              │
-└──────────────────────────┬───────────────────────────────────┘
-                           │
-                           ▼
-┌──────────────────────────────────────────────────────────────┐
-│  UEnhancedInputComponent                                     │
-│                                                              │
-│  ⑥ 触发 ETriggerEvent 事件                                    │
-│     "IA_Move 的 Triggered 事件被触发"                          │
-│                                                              │
-│  ⑦ 查找通过 BindAction 绑定的回调函数                          │
-│     "BindAction(IA_Move, ETriggerEvent::Triggered,           │
-│                 this, &AMyCharacter::OnMove);"                │
-│                                                              │
-│  ⑧ 调用 C++ 回调函数                                          │
-│     → OnMove(FInputActionValue) 被调用                        │
-└──────────────────────────┬───────────────────────────────────┘
-                           │
-                           ▼
-┌──────────────────────────────────────────────────────────────┐
-│  C++ 回调函数                                                 │
-│                                                              │
-│  void AMyCharacter::OnMove(const FInputActionValue& Value)    │
-│  {                                                           │
-│      FVector2D MoveVector = Value.Get<FVector2D>();          │
-│      AddMovementInput(GetActorForwardVector(),               │
-│                       MoveVector.Y);                         │
-│      AddMovementInput(GetActorRightVector(),                 │
-│                       MoveVector.X);                         │
-│  }                                                           │
-└──────────────────────────────────────────────────────────────┘
-```
+
+记住各核心类的职责边界，后面写代码绝不会乱：
+
+1. **`UInputAction`（简称 IA）**：数据资产，只描述“**游戏里有什么动作**”以及“**这个动作产出什么类型的值**”（比如 `IA_Move` 产出 `FVector2D`，`IA_Jump` 产出 `bool`）。它完全不知道自己绑定了什么按键。
+2. **`UInputMappingContext`（简称 IMC）**：数据资产，描述“**在某个场景下，哪些物理按键映射到哪些 IA**”，并负责给对应按键挂上专属的 `Modifiers` 和 `Triggers`。
+3. **`UEnhancedInputLocalPlayerSubsystem`**：挂载在 `ULocalPlayer` 上的本地玩家子系统，负责在运行时动态**添加、移除和排序**各个 IMC。
+4. **`UEnhancedInputComponent`**：`UInputComponent` 的子类，挂载在角色或控制器上，负责把某个 `IA` 的特定触发阶段（`ETriggerEvent`）绑定到 C++ 成员函数。
 
 ---
 
-## 架构图（文字描述）
+## 3. 上下文优先级栈：解决状态冲突的核心武器
 
+实际游戏里，同一个按键在不同状态下含义完全不同。比如 `Space` 键在步行时是“跳跃”，上车后是“手刹”，打开暂停菜单后可能是“确认”。
+
+`UEnhancedInputLocalPlayerSubsystem` 用一个**带优先级的上下文栈**解决这类冲突（**优先级数值越大，优先级越高**）：
+
+```text
+优先级从高到低评估：
+┌────────────────────────────────────────────────────────┐
+│ Priority = 2  │ IMC_UI      │ Esc→关闭菜单, W/S→切选项  │  ← 最高优先级，先拦截匹配键
+├───────────────┼─────────────┼──────────────────────────┤
+│ Priority = 1  │ IMC_Vehicle │ W/S→油门刹车, Space→手刹  │  ← 覆盖步行里的 W/S 与 Space
+├───────────────┼─────────────┼──────────────────────────┤
+│ Priority = 0  │ IMC_Default │ WASD→移动, Space→跳跃, M→地图 │ ← 底层常驻基础操作
+└───────────────┴─────────────┴──────────────────────────┘
 ```
-                         ┌─────────────────────┐
-                         │   操作系统/硬件驱动    │
-                         │  键盘 鼠标 手柄 触摸屏  │
-                         └──────────┬──────────┘
-                                    │ 原始输入事件
-                                    ▼
-                         ┌─────────────────────┐
-                         │   UE 输入子系统       │
-                         │   将硬件事件转为FKey  │
-                         └──────────┬──────────┘
-                                    │ FKey
-                                    ▼
-         ┌──────────────────────────────────────────────────┐
-         │           Enhanced Input 子系统                   │
-         │                                                  │
-         │  ┌────────────────────────────────────────────┐  │
-         │  │  PlayerController                          │  │
-         │  │  ┌──────────────────────────────────────┐ │  │
-         │  │  │  EnhancedInputLocalPlayerSubsystem   │ │  │
-         │  │  │                                      │ │  │
-         │  │  │  持有所有已激活的 InputMappingContext  │ │  │
-         │  │  │                                      │ │  │
-         │  │  │  [IMC_Default 优先级0]              │ │  │
-         │  │  │  [IMC_Vehicle 优先级10]             │ │  │
-         │  │  │  [IMC_UI      优先级100]            │ │  │
-         │  │  │                                      │ │  │
-         │  │  │  对于每个按键事件:                      │ │  │
-         │  │  │   1. 遍历Context（按优先级从高到低）     │ │  │
-         │  │  │   2. 在Context中查找匹配的Key→Action   │ │  │
-         │  │  │   3. 应用Modifier加工值                │ │  │
-         │  │  │   4. 检测Trigger条件是否满足            │ │  │
-         │  │  │   5. 如果满足 → 产生增强输入事件        │ │  │
-         │  │  └──────────────────────────────────────┘ │  │
-         │  └────────────────────────────────────────────┘  │
-         │                                                  │
-         └──────────────────────┬───────────────────────────┘
-                                │ 增强输入事件
-                                ▼
-         ┌──────────────────────────────────────────────────┐
-         │  UEnhancedInputComponent                        │
-         │                                                  │
-         │  维护绑定表:                                      │
-         │  ┌──────────────────┬─────────────────────────┐ │
-         │  │ InputAction      │ 回调函数                  │ │
-         │  ├──────────────────┼─────────────────────────┤ │
-         │  │ IA_Move          │ OnMove()                 │ │
-         │  │ IA_Look          │ OnLook()                 │ │
-         │  │ IA_Jump          │ OnJump()                 │ │
-         │  │ IA_Fire          │ OnFire()                 │ │
-         │  │ IA_Interact      │ OnInteract()             │ │
-         │  └──────────────────┴─────────────────────────┘ │
-         │                                                  │
-         │  收到增强输入事件后:                               │
-         │   1. 根据 InputAction 查找绑定表                  │
-         │   2. 根据 ETriggerEvent 调用对应的回调             │
-         │   3. 回调函数执行游戏逻辑                          │
-         └──────────────────────┬───────────────────────────┘
-                                │ 调用回调
-                                ▼
-         ┌──────────────────────────────────────────────────┐
-         │  你的游戏代码                                      │
-         │                                                  │
-         │  void AMyCharacter::OnJump(const FInputActionValue& Val) │
-         │  {                                               │
-         │      Jump();                                     │
-         │  }                                               │
-         └──────────────────────────────────────────────────┘
-```
+
+评估规则非常直观：
+
+- 引擎从高优先级到低优先级遍历已激活的 IMC。
+- 当高优先级 IMC 里的某个映射消耗了某个按键（例如 `IMC_Vehicle` 绑定了 `Space`，且 `UInputAction` 默认勾选了 **`Consume Input`**），低优先级 `IMC_Default` 中同样绑定了 `Space` 的跳跃动作就不会被触发。
+- 如果极少数场景确实需要**同一个按键同时触发两套动作**，只需在对应 `UInputAction` 资产中取消勾选 `Consume Input`，事件就会继续向低优先级传递。
+- 如果高优先级 IMC **没有**绑定 `M` 键，按键事件会自然穿透到低优先级的 `IMC_Default`，依然可以打开地图。
+- 下车时只需一行 `RemoveMappingContext(IMC_Vehicle)`，不用改任何 `if/else`，步行操作立刻恢复。
+
+### 为什么上下文装在 `ULocalPlayerSubsystem` 上？
+
+注意管理 IMC 的类全名是 **`UEnhancedInputLocalPlayerSubsystem`**，它挂载在 **`ULocalPlayer`**（本地玩家）上，而不是 `AActor` 或 `UWorld` 上：
+
+- **切换控制角色（Pawn）不丢输入系统**：玩家从步兵切到坦克、再切到无人机，本地玩家始终是同一个 `ULocalPlayer`，只需增删 IMC 即可切换键位。
+- **天然支持本地分屏多人**：双人分屏时有两个 `ULocalPlayer`，玩家 1 打开背包叠加 `IMC_UI` 时，完全不会影响玩家 2 继续在画面另一半跑跳。
+- **Dedicated Server（独立服务器）不存在 `ULocalPlayer`**：输入只在客户端/监听服务器本地玩家侧采集，因此在多人代码里访问它之前必须先确认 `PC->IsLocalController()`（7.3 节给出标准模板）。
+
+> **注意**：IMC 覆盖是**按物理按键维度**生效的。如果你想在打开 UI 时彻底阻断游戏按键，除了叠加高优先级 IMC，还应配合 `APlayerController::SetInputMode` 切换输入模式（第 8 章详述）。
 
 ---
 
-## 旧输入系统 vs Enhanced Input 对比
+## 4. 新旧 C++ 绑定风格速览
 
-### 概念对比
-
-| 对比维度     | 旧输入系统                                      | Enhanced Input System                                     |
-| ------------ | ----------------------------------------------- | --------------------------------------------------------- |
-| **动作定义** | 在代码中用字符串 `"Jump"`                       | InputAction 数据资产                                      |
-| **按键绑定** | Project Settings → Input → ActionMappings       | InputMappingContext 数据资产                              |
-| **绑定方式** | `PlayerInputComponent->BindAction("Jump", ...)` | `EnhancedInputComponent->BindAction(IA_Jump, ...)`        |
-| **按键类型** | Action（按下）和 Axis（连续值）分开             | 统一为 InputAction，用 ValueType 区分                     |
-| **C++类**    | `UInputComponent`                               | `UEnhancedInputComponent`（子类）                         |
-| **绑定函数** | `BindAction()` / `BindAxis()`                   | `BindAction()`（统一，靠 ValueType 和 TriggerEvent 区分） |
-
-### 功能对比
-
-| 功能                     | 旧输入系统              | Enhanced Input System                    |
-| ------------------------ | ----------------------- | ---------------------------------------- |
-| **运行时改键**           | ❌ 需要自己实现         | ✅ 内置支持 `UEnhancedInputUserSettings` |
-| **输入上下文切换**       | ❌ 需要手动启用/禁用    | ✅ 自动优先级管理                        |
-| **组合键**（Ctrl+C）     | ❌ 不支持               | ✅ 内置 Chord Action                     |
-| **按住检测**（长按）     | ❌ 需要自己计时         | ✅ 内置 Hold Trigger                     |
-| **连击检测**（双击）     | ❌ 需要自己实现         | ✅ 内置 Tap Trigger + Combo              |
-| **死区处理**             | ❌ 手动代码             | ✅ DeadZone Modifier                     |
-| **输入平滑**             | ❌ 手动代码             | ✅ Smooth Modifier                       |
-| **按键重映射**           | ❌ 复杂的 INI 操作      | ✅ 简单的运行时 API                      |
-| **手柄支持**             | ⚠️ 基础支持，无高级功能 | ✅ 原生支持所有主流手柄                  |
-| **触摸屏支持**           | ❌ 很差                 | ✅ 原生支持                              |
-| **多个输入映射同一动作** | ⚠️ 需要多个绑定         | ✅ 在 Context 中轻松配置                 |
-
-### 代码对比
-
-**旧输入系统的写法：**
+直观感受一下两者在代码层面的区别（完整工程配置见 7.3 节）：
 
 ```cpp
-// === 旧输入系统 ===
-// DefaultInput.ini 中的绑定:
-// +ActionMappings=(ActionName="Jump",Key=SpaceBar,bShift=False,bCtrl=False,bAlt=False,bCmd=False)
-// +AxisMappings=(AxisName="MoveForward",Key=W,Scale=1.0)
-// +AxisMappings=(AxisName="MoveForward",Key=S,Scale=-1.0)
-
-void AMyCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+// ❌ 旧输入系统（已废弃）：Action 与 Axis 分裂、字符串硬编码、回调签名不统一
+void AOldCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
-    // ❌ 旧方式：使用字符串绑定，容易拼写错误且没有编译检查
-    PlayerInputComponent->BindAction("Jump", IE_Pressed, this, &AMyCharacter::OnJump);
-    PlayerInputComponent->BindAxis("MoveForward", this, &AMyCharacter::OnMoveForward);
-    PlayerInputComponent->BindAxis("MoveRight", this, &AMyCharacter::OnMoveRight);
-    PlayerInputComponent->BindAction("Fire", IE_Pressed, this, &AMyCharacter::OnFire);
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
+    PlayerInputComponent->BindAction("Jump", IE_Pressed, this, &ACharacter::Jump);
+    PlayerInputComponent->BindAxis("MoveForward", this, &AOldCharacter::MoveForward);
 }
 
-void AMyCharacter::OnMoveForward(float Value)
+// ✅ Enhanced Input：统一 BindAction、资产指针强类型、统一 FInputActionValue 参数
+void ANewCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
-    // ❌ 回调函数签名不统一：有的传float，有的不传
-    AddMovementInput(GetActorForwardVector(), Value);
-}
-```
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
 
-**Enhanced Input System 的写法：**
-
-```cpp
-// === Enhanced Input System ===
-// 不再使用 DefaultInput.ini，而是使用 InputMappingContext 资产
-// 按键到动作的映射全部在编辑器的资产中配置
-
-// C++ 代码中使用 UPROPERTY 引用数据资产
-void AMyCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
-{
-    // ✅ 新方式：使用 UEnhancedInputComponent 绑定 InputAction 资产
-    UEnhancedInputComponent* EnhancedInput =
-        CastChecked<UEnhancedInputComponent>(PlayerInputComponent);
-
-    // ✅ 使用资产指针，有编译检查，不会拼写错误
-    EnhancedInput->BindAction(IA_Move, ETriggerEvent::Triggered,
-                              this, &AMyCharacter::OnMove);
-    EnhancedInput->BindAction(IA_Jump, ETriggerEvent::Started,
-                              this, &AMyCharacter::OnJump);
-    EnhancedInput->BindAction(IA_Fire, ETriggerEvent::Started,
-                              this, &AMyCharacter::OnFire);
-}
-
-void AMyCharacter::OnMove(const FInputActionValue& Value)
-{
-    // ✅ 统一的函数签名：所有回调都接收 FInputActionValue
-    FVector2D MoveVector = Value.Get<FVector2D>();
-    AddMovementInput(GetActorForwardVector(), MoveVector.Y);
-    AddMovementInput(GetActorRightVector(), MoveVector.X);
+    if (UEnhancedInputComponent* EnhancedInput = Cast<UEnhancedInputComponent>(PlayerInputComponent))
+    {
+        EnhancedInput->BindAction(IA_Move, ETriggerEvent::Triggered, this, &ANewCharacter::OnMove);
+        EnhancedInput->BindAction(IA_Jump, ETriggerEvent::Started, this, &ACharacter::Jump);
+        EnhancedInput->BindAction(IA_Jump, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
+    }
 }
 ```
 
 ---
 
-## 迁移建议
+## 5. 项目配置确认（避免“绑了但完全没反应”）
 
-如果你正在从旧输入系统迁移到 Enhanced Input System，建议的迁移顺序：
+UE 5.4/5.5 新建的官方模板项目默认已经配置好 Enhanced Input；但如果你是从空白项目起步，或者从旧版本升级，动工前必须核对以下两处：
 
-1. **保持旧代码不动**，先让 Enhanced Input 跑起来
-2. **创建 InputAction 资产**，对应现有的输入动作
-3. **创建 InputMappingContext 资产**，配置键位绑定
-4. **逐功能迁移**：先迁移移动，再迁移跳跃，再迁移其他
-5. **测试手柄**：Enhanced Input 的手柄支持更好，这时你可以改手柄配置
-6. **移除旧代码**：确认所有功能正常后，删除旧的绑定代码和 INI 配置
-7. **利用新功能**：添加长按、双击、组合键等旧系统不支持的功能
+1. **确认插件已开启**：
+   菜单栏 `Edit → Plugins`，搜索 `Enhanced Input`，确认其处于勾选启用状态（UE 5.1+ 默认开启）。
+2. **确认默认输入类已切换**：
+   菜单栏 `Edit → Project Settings → Engine → Input`，展开 `Default Classes`：
+   - `Default Player Input Class` 必须为 **`EnhancedPlayerInput`**
+   - `Default Input Component Class` 必须为 **`EnhancedInputComponent`**
 
----
+> **高频坑**：如果忘记把 `Default Input Component Class` 改为 `EnhancedInputComponent`，运行到 `Cast<UEnhancedInputComponent>(PlayerInputComponent)` 时会直接返回 `nullptr`（若用了 `CastChecked` 则当场崩溃）。
 
-## ✅ 完成检查清单
+### 初次接入“按键毫无反应”快速排查表
 
-读完本节后，你应该能回答以下问题：
+很多新手写完代码一进游戏按遍键盘没反应，95% 落在下面四个原因里：
 
-- [ ] Enhanced Input System 解决了旧输入系统的哪6个主要问题？
-- [ ] 核心三件套：InputAction、InputMappingContext、UEnhancedInputComponent 分别负责什么？
-- [ ] 能从键盘按下到C++函数执行，完整描述数据流向（8个步骤）吗？
-- [ ] ValueType 有哪4种，分别用在什么场景？
-- [ ] InputMappingContext 的优先级机制有什么作用？举一个场景例子。
-- [ ] 旧输入系统和 Enhanced Input System 在"动作定义""按键绑定""C++绑定"上有哪些根本区别？
-- [ ] FInputActionValue 相比旧系统的回调参数有什么优势？
+| 现象 | 最常见原因 | 排查方向 |
+| :--- | :--- | :--- |
+| `Cast<UEnhancedInputComponent>` 返回 `nullptr` | 项目默认输入组件仍是旧版 `UInputComponent` | 检查 `Project Settings → Input → Default Classes` |
+| 组件转型成功，但按任何键都不进回调 | 忘记调用 `Subsystem->AddMappingContext(...)`，或 `IMC` 指针在蓝图里留空 | PIE 中按 `` ` `` 输入 `showdebug enhancedinput`，查看顶部有没有列出你的 IMC |
+| IMC 已激活，单个动作不触发 | 对应的 `IA_` 资产指针在蓝图 Details 面板中未赋值，或该键被更高优先级 IMC 拦截 | 核对蓝图 `Input` 分类槽位，检查是否有更高优先级的 IMC 绑定了同一键 |
+| 单机正常，一开多人（Listen / Dedicated Server）客户端不动或崩溃 | 在 `BeginPlay()` 过早取 `Controller`（尚未同步），或没判 `IsLocalController()` | 改在 `NotifyControllerChanged()` 中校验 `IsLocalController()` 后再注册 IMC（见 7.3 节） |
 
 ---
 
-> **下一步**：[7.2 InputAction 与 InputMappingContext](./02-InputAction与InputMappingContext.md) —— 深入了解两个核心数据资产。
+## 自测检查
+
+合上页面，确认你能清楚回答下面 4 个问题：
+
+- [ ] `UInputAction` 和 `UInputMappingContext` 的职责边界是什么？为什么不把按键直接写在 `UInputAction` 里？
+- [ ] 从物理按键按下到 C++ 回调执行，数据依次经过哪几个环节？`Modifiers` 和 `Triggers` 谁先执行？
+- [ ] 当同时激活 `IMC_Default (Priority = 0)` 和 `IMC_Vehicle (Priority = 1)` 时，两个上下文都绑定了 `Space` 键，最终谁会响应？只在 `IMC_Default` 中绑定的 `M` 键还能触发吗？
+- [ ] 如果 `Cast<UEnhancedInputComponent>(PlayerInputComponent)` 返回了 `nullptr`，最可能漏掉了哪项项目设置？

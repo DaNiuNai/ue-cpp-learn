@@ -1,267 +1,166 @@
-# 3.3 UPROPERTY 详解
+# 3.3 UPROPERTY 详解：编辑面板、封装与元数据
 
-> **目标**：掌握UPROPERTY的所有说明符，知道如何让属性在编辑器中显示、在蓝图中访问、在网络中同步。
+`UPROPERTY()` 是 UE5 C++ 中使用频率最高的宏。给成员变量贴上它，相当于同时向引擎声明四件事：**GC 引用追踪、编辑器 Details 面板控制、蓝图读写权限、以及序列化与网络同步规则**。
+
+新手在 `UPROPERTY` 上最常踩的坑只有两个：把 `EditAnywhere` 错贴到组件指针上，以及为了暴露给蓝图把所有私有变量全改成 `public`。这一节把全部核心规则一次理透。
 
 ---
 
-## UPROPERTY的核心作用
+## 1. 彻底搞懂 6 格编辑可见性矩阵
+
+决定一个属性在编辑器里“能不能看到、在哪儿能改”，靠的是下面这 6 个**互相排斥**的说明符（同一属性里**只能选一个**）：
+
+| 权限 \ 作用范围 | `Anywhere`<br>（蓝图默认值 + 关卡实例） | `DefaultsOnly`<br>（仅蓝图 Class Defaults） | `InstanceOnly`<br>（仅关卡里的具体实例） |
+| :--- | :--- | :--- | :--- |
+| **`Edit*`**（允许修改属性本身） | `EditAnywhere` | `EditDefaultsOnly` | `EditInstanceOnly` |
+| **`Visible*`**（属性本身锁定只读） | `VisibleAnywhere` | `VisibleDefaultsOnly` | `VisibleInstanceOnly` |
+
+### 关键设计区分：`DefaultsOnly` vs `InstanceOnly`
+
+别图省事给所有变量无脑贴 `EditAnywhere`，合理划分能帮策划少犯错：
+
+- **`EditDefaultsOnly`**：全类共享的模板配置（如怪物的“基础最大血量”、武器的“弹匣容量”），只应该在蓝图类默认值里统一配，放进关卡的单个实例不该随便改。
+- **`EditInstanceOnly`**：专属于关卡里某一个摆放实例的数据（如“这扇门关联的机关开关 Actor”、“这个巡逻兵的专属路径点”），在类默认值里根本不存在场景引用，只应在关卡实例面板里选。
+- **`EditAnywhere`**：两处都经常需要调整的通用参数（如信标旋转速度、初始开关状态）。
+
+### 最高频真坑：组件指针必须用 `Visible*`，绝不用 `Edit*`！
+
+很多新手看到 `VisibleAnywhere` 以为是“完全不能改”，于是顺手给组件指针写了 `EditAnywhere`——**这是 UE5 里最经典的误用之一**。
+
+原因在于 `Edit` 和 `Visible` 管控的对象是**这个成员变量本身**：
+
+- **对普通数值或资源槽**（`float Speed`、`TObjectPtr<UAnimMontage> Montage`）：你想改数值、或在下拉框里换一个动画资产，所以用 **`Edit*`**。
+- **对构造函数 `CreateDefaultSubobject` 创建的默认子组件指针**（`TObjectPtr<UStaticMeshComponent> MeshComp`）：
+  - **`VisibleAnywhere`**：锁住**指针本身**（禁止用户在面板里把指向组件对象的指针替换成别的东西或置空），同时**完整展开该组件内部的所有属性**（你依然可以自由在面板里给它换 Static Mesh、改材质、调碰撞！）。
+  - **`EditAnywhere`**：开放修改**指针本身**的权限，结果 Details 面板里会冒出一个对象下拉框让你去替换指针，既容易手滑把构造好的组件清成 `None`，又经常引发组件详情折叠异常。
 
 ```cpp
-// 没有UPROPERTY的成员变量
-int32 MyValue;  // UE系统完全不知道这个变量的存在
-// 后果：
-// ❌ 编辑器细节面板看不到
-// ❌ 蓝图中访问不了
-// ❌ GC不知道它引用了什么（如果是指针）
-// ❌ 不能保存/加载（序列化）
-// ❌ 不能网络同步
+// ✅ 正确：构造函数创建的默认子组件指针用 VisibleAnywhere
+UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+TObjectPtr<UStaticMeshComponent> MeshComp;
 
-// 有UPROPERTY的成员变量
-UPROPERTY(EditAnywhere, BlueprintReadWrite)
-int32 MyValue;  // UE系统完全管理这个变量
-// ✅ 编辑器可见可编辑
-// ✅ 蓝图可读写
-// ✅ GC受保护
-// ✅ 自动序列化
-// ✅ 可以网络同步
+// ❌ 错误：千万别对默认子组件指针写 EditAnywhere！
+UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Components")
+TObjectPtr<UStaticMeshComponent> WrongMeshComp;
+
+// ✅ 正确：等待策划在面板下拉框里“挑选资产”的外部资源引用，才应该用 EditDefaultsOnly / EditAnywhere
+UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Assets")
+TObjectPtr<UAnimMontage> AttackMontage;
 ```
 
 ---
 
-## UPROPERTY说明符分类速查
+## 2. 蓝图读写权限与 C++ 封装
 
-### 第一类：可见性与可编辑性
+编辑器可见性（`Edit*` / `Visible*`）管的是 **Details 面板**；蓝图图表里能不能连出 **Get / Set 节点**，则由另一对互斥说明符控制：
 
-| 说明符                | 编辑器可见       | 编辑器可改 | 使用场景                     |
-| --------------------- | ---------------- | ---------- | ---------------------------- |
-| `VisibleAnywhere`     | ✅               | ❌（灰色） | 展示只读信息，如当前血量     |
-| `EditAnywhere`        | ✅               | ✅         | 可调整的参数，如速度、伤害   |
-| `VisibleInstanceOnly` | ✅（仅关卡实例） | ❌         | 只在关卡中的实例可见         |
-| `EditInstanceOnly`    | ✅（仅关卡实例） | ✅         | 只在关卡中可修改             |
-| `VisibleDefaultsOnly` | ✅（仅类默认值） | ❌         | 只在类默认设置中可见         |
-| `EditDefaultsOnly`    | ✅（仅类默认值） | ✅         | 只能修改类默认值，实例不能改 |
+- **`BlueprintReadWrite`**：蓝图可读可写（同时有 Get 和 Set 节点）。
+- **`BlueprintReadOnly`**：蓝图只读（只有 Get 节点，修改必须走 C++ 提供的安全函数）。
 
-> **"Anywhere" vs "DefaultsOnly" vs "InstanceOnly"**：
->
-> - `Anywhere` = 在类默认设置和每个实例上都能看到/编辑
-> - `DefaultsOnly` = 只在类默认设置面板中看/编辑（影响所有实例）
-> - `InstanceOnly` = 只在关卡中的具体实例上看/编辑（每个实例可以不同）
->
-> 举个例子：`EditDefaultsOnly float MaxHealth = 100`，所有敌人初始血量都是100。但如果你想让关卡中某个特定敌人血量是200，就需要 `EditInstanceOnly`。
+### 保持 `private` 封装：`meta = (AllowPrivateAccess = "true")`
 
-### 第二类：蓝图访问
+如果你在 `private:` 区块直接写 `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)`，UHT 会直接报编译错误：不允许把私有成员暴露给蓝图。
 
-| 说明符               | 蓝图读取 | 蓝图写入 | 使用场景                   |
-| -------------------- | -------- | -------- | -------------------------- |
-| `BlueprintReadOnly`  | ✅       | ❌       | 蓝图只读数据（如当前血量） |
-| `BlueprintReadWrite` | ✅       | ✅       | 蓝图可读写数据             |
-| -                    | ❌       | ❌       | 纯C++内部使用的变量        |
-
-### 第三类：网络同步
-
-| 说明符                           | 效果               |
-| -------------------------------- | ------------------ |
-| `Replicated`                     | 标记为需要网络同步 |
-| `ReplicatedUsing=OnRep_Function` | 同步后调用回调函数 |
-| `NotReplicated`                  | 明确不复制（默认） |
+**不要为了过编译就把所有成员全丢进 `public:`！** 正确的工程做法是保持成员变量在 `private:`，并加上 `meta = (AllowPrivateAccess = "true")`：
 
 ```cpp
-// 网络同步示例
-UPROPERTY(ReplicatedUsing = OnRep_Health)
-float Health;
-
-UFUNCTION()
-void OnRep_Health()  // 客户端收到同步数据后自动调用
+UCLASS()
+class MYGAME_API AMyHero : public ACharacter
 {
-    // 更新UI、播放受伤动画等
-    UpdateHealthBar();
-}
-```
+	GENERATED_BODY()
 
-### 第四类：高级特性
+private:
+	// ✅ C++ 层面保持 private 封装（外部 C++ 类必须走接口访问），同时允许蓝图子类配置与读取
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stats", meta = (AllowPrivateAccess = "true"))
+	float MaxHealth = 100.0f;
 
-| 说明符                | 效果                                    |
-| --------------------- | --------------------------------------- |
-| `Transient`           | 不序列化（不保存到磁盘）                |
-| `SaveGame`            | 存档系统中保存                          |
-| `Config`              | 保存到.ini配置文件                      |
-| `Instanced`           | 为这个属性创建实例（用于UObject子属性） |
-| `Export`              | 嵌套UObject的序列化导出                 |
-| `TextExportTransient` | FText类型不导出到文本                   |
-| `DuplicateTransient`  | 复制对象时不复制这个属性                |
-| `NonTransactional`    | 不参与Undo/Redo系统                     |
-| `SkipSerialization`   | 完全跳过序列化                          |
-
-```cpp
-// 临时数据：运行时有值，但不保存
-UPROPERTY(Transient)
-float CurrentSpeed;  // 每帧变化的速度，不需要保存到磁盘
-
-// 配置数据：永久保存在ini文件
-UPROPERTY(Config)
-float MusicVolume = 0.8f;
-
-// 存档数据
-UPROPERTY(SaveGame)
-int32 PlayerLevel;
-```
-
----
-
-## 元数据（Meta）标签
-
-`meta = (...)` 用来给编辑器和蓝图添加"提示信息"：
-
-### 数值相关
-
-```cpp
-// 限定数值范围（编辑器中显示为带滑条的输入框）
-UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "100"))
-float HealthPercent;
-
-// UIMin/UIMax：滑条的可视范围（但用户可以手动输入超出范围的值）
-UPROPERTY(EditAnywhere, meta = (UIMin = "0", UIMax = "1000"))
-int32 Score;
-
-// Units：显示单位
-UPROPERTY(EditAnywhere, meta = (Units = "cm/s"))
-float MoveSpeed;
-```
-
-### UI相关
-
-```cpp
-// DisplayName：在编辑器中显示的中文名
-UPROPERTY(EditAnywhere, meta = (DisplayName = "最大生命值"))
-float MaxHealth;
-
-// ToolTip：鼠标悬停提示
-UPROPERTY(EditAnywhere, meta = (ToolTip = "角色的最大生命值，不可超过9999"))
-float MaxHealth;
-
-// EditCondition：根据其他属性的值决定是否可编辑
-UPROPERTY(EditAnywhere)
-bool bUseShield = false;
-
-UPROPERTY(EditAnywhere, meta = (EditCondition = "bUseShield"))
-//                                                 ─────┬─────
-//                           只有当bUseShield=true时，这个属性才能编辑
-float ShieldValue = 50.0f;
-
-// InlineEditConditionToggle：把EditCondition的bool值变成复选框放在属性旁边
-UPROPERTY(EditAnywhere, meta = (InlineEditConditionToggle))
-bool bEnableAdvancedSettings;
-```
-
-### 数组相关
-
-```cpp
-// TitleProperty：数组每个元素的标题用哪个属性显示
-UPROPERTY(EditAnywhere, meta = (TitleProperty = "WeaponName"))
-TArray<UWeaponItem*> Weapons;  // 数组每个元素标题显示武器名而不是默认的索引号
-
-// NoElementDuplicate：不允许数组中存在重复元素
-UPROPERTY(EditAnywhere, meta = (NoElementDuplicate))
-TArray<FName> UniqueTags;
-```
-
----
-
-## 完整使用示例
-
-```cpp
-UCLASS(Blueprintable)
-class MYGAME_API AMyCharacter : public ACharacter
-{
-    GENERATED_BODY()
-
-public:
-    // ===== 基础属性 =====
-    // 角色名：可见但不可编辑（在BeginPlay中设置）
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Character Info",
-              meta = (DisplayName = "角色名称"))
-    FString CharacterName;
-
-    // 最大血量：可编辑默认值，有范围限制
-    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Combat",
-              meta = (ClampMin = "1", ClampMax = "9999", UIMin = "1", UIMax = "500"))
-    float MaxHealth = 100.0f;
-
-    // 当前血量：运行时可见，蓝图中可读（只有C++能修改）
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat",
-              meta = (DisplayName = "当前血量"))
-    float CurrentHealth;
-
-    // 移动速度：有单位，有滑条
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement",
-              meta = (ClampMin = "0", ClampMax = "2000", UIMin = "0", UIMax = "1000",
-                      Units = "单位/秒"))
-    float MoveSpeed = 600.0f;
-
-    // 是否有护盾：控制下面属性的可见性
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat",
-              meta = (InlineEditConditionToggle))
-    bool bHasShield = false;
-
-    // 护盾值：只有勾选了bHasShield才能编辑
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat",
-              meta = (EditCondition = "bHasShield", ClampMin = "0"))
-    float ShieldValue = 0.0f;
-
-    // 武器列表：每个元素标题显示武器名
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Inventory",
-              meta = (TitleProperty = "WeaponName"))
-    TArray<class UWeaponItem*> WeaponInventory;
-
-    // ===== 组件 =====
-    // 组件指针：可见但不可编辑（组件本身）
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
-    class USkeletalMeshComponent* CharacterMesh;
-
-    // ===== 内部使用 =====
-    // 不需要在编辑器中显示的运行时数据
-    UPROPERTY(Transient)  // 不序列化
-    float TimeSinceLastAttack;  // 纯C++内部使用，不暴露给蓝图
+	// 组件指针同样常用 private + AllowPrivateAccess 组合
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> ShieldMesh;
 };
 ```
 
 ---
 
-## UPROPERTY最佳实践
+## 3. 面板分组与高频 `meta` 元数据
+
+写好 `Category` 和 `meta`，能让策划的调参体验好上十倍，也能把大量非法数值直接挡在编辑器门外：
 
 ```cpp
-// ✅ 好：分类清晰，参数合理
-UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat | Damage")
-float BaseAttackDamage;
+// 用 "|" 创建二级分组：在 Details 面板中显示为 Combat -> Movement
+UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Movement",
+	meta = (ClampMin = "0.0", ClampMax = "2000.0", UIMin = "100.0", UIMax = "1200.0"))
+float SprintSpeed = 600.0f;
 
-// ✅ 好：组件指针用 VisibleAnywhere
-UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
-class UCapsuleComponent* CapsuleComp;
+UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Respawn")
+bool bCanRespawn = false;
 
-// ❌ 差：Category用得太笼统
-UPROPERTY(EditAnywhere, Category = "Settings")  // 什么设置？太难找了
-float Value1;
+// 只有勾选 bCanRespawn 时 RespawnDelay 才可编辑；加 EditConditionHides 则未勾选时直接隐藏
+UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Respawn",
+	meta = (EditCondition = "bCanRespawn", EditConditionHides, ClampMin = "0.5"))
+float RespawnDelay = 3.0f;
 
-// ✅ 好：Category有层级
-UPROPERTY(EditAnywhere, Category = "Combat | Damage | Melee")  // | 创建子分类
-float MeleeDamage;
+// AdvancedDisplay：把平时很少改动的调试/微调项折叠到该分组底部的“展开箭头”里，保持面板清爽
+UPROPERTY(EditDefaultsOnly, AdvancedDisplay, Category = "Combat|Movement")
+float NetworkSmoothingFactor = 0.15f;
+```
 
-// ❌ 差：该用EditDefaultsOnly的用了EditAnywhere
-UPROPERTY(EditAnywhere)
-float MaxHealth;  // 在关卡实例上改基础属性容易造成混乱
+重点区分两组常用元数据：
 
-// ✅ 好：基础属性用EditDefaultsOnly
-UPROPERTY(EditDefaultsOnly)
-float MaxHealth;  // 统一在类默认值中修改
+- **`ClampMin / ClampMax` vs `UIMin / UIMax`**：`Clamp*` 是**硬限制**，手工输入超出边界的值也会被强制截断；`UI*` 仅控制鼠标拖动滑块的舒适区间，允许策划手动键入超大数值做测试。
+- **`EditCondition` + `EditConditionHides`**：支持直接写布尔变量名，甚至支持简单表达式（如 `EditCondition = "bCanRespawn && MaxLives > 0"`）。配合 `EditConditionHides` 可以让无效参数彻底消失，防止误配置。
+- **悬停说明**：写在 `UPROPERTY()` 正上方的单行/多行 C++ 注释会被 UHT 自动提取成编辑器里的鼠标悬停提示（ToolTip），无需再重复写 `meta = (ToolTip = "...")`。
+
+---
+
+## 4. 序列化与持久化控制：`Transient`、`SaveGame`、`Config`
+
+默认情况下，所有带 `UPROPERTY()` 的字段在保存 `.uasset` 或关卡时都会被序列化进磁盘。以下三个说明符用来精确控制持久化行为：
+
+| 说明符 | 作用 | 典型场景 |
+| :--- | :--- | :--- |
+| **`Transient`** | **禁止序列化到磁盘**，加载时始终重置为初始值（但依然受 GC 追踪） | 运行期临时缓存、动态创建的子对象引用、仅在 Play 期间有意义的查找表 |
+| **`SaveGame`** | 打上存档标记，供 `FArchive`（开启 `ArIsSaveGame = true`）过滤导出 | 玩家血量、背包数据、任务进度等需要写入本地存档文件的字段 |
+| **`Config`** | 配合 `UCLASS(Config = Game)` 从 `.ini` 文件读写默认值 | 全局开关、调试超时、运营期希望通过改 `.ini` 调整的参数 |
+
+```cpp
+// 既需要 UPROPERTY() 保住 GC 引用，又不想把运行期临时缓存写进关卡文件，就用 Transient
+UPROPERTY(Transient)
+TMap<FName, TObjectPtr<UObject>> RuntimeCache;
+
+// 仅标记玩家需要落盘保存的状态
+UPROPERTY(SaveGame, VisibleInstanceOnly, BlueprintReadOnly, Category = "Player")
+int32 CurrentGold = 0;
+```
+
+以 `Config` 为例：当你在 `UCLASS(Config = Game)` 的 `AMyGameSession` 里声明了 `UPROPERTY(Config) int32 MaxPlayers = 8;` 后，只需在项目的 `Config/DefaultGame.ini` 中写上对应节名（格式为 `[/Script/模块名.去掉前缀的类名]`），无需重编代码即可覆盖默认值：
+
+```ini
+[/Script/MyGame.MyGameSession]
+MaxPlayers=16
 ```
 
 ---
 
-## 完成检查清单
+## 5. 日常高频 `UPROPERTY` 组合速查
 
-- [ ] 能区分 EditAnywhere / EditDefaultsOnly / EditInstanceOnly
-- [ ] 知道何时用 BlueprintReadOnly vs BlueprintReadWrite
-- [ ] 理解 Transient 的作用（临时数据不保存）
-- [ ] 会用 meta = (ClampMin, ClampMax, EditCondition, DisplayName)
-- [ ] 知道组件指针应该用 VisibleAnywhere 而非 EditAnywhere
-- [ ] 理解 UPROPERTY 对 GC 保护的关键作用
+写代码时拿不准怎么拼说明符，直接对照这张表：
+
+| 业务场景 | 推荐组合 |
+| :--- | :--- |
+| 构造函数创建的默认组件 | `UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")` |
+| 策划在蓝图里配置的资产引用 / 数值模板 | `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Config")` |
+| 关卡里每个实例单独绑定的目标物体 | `UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Level")` |
+| 运行期仅用于防 GC、不暴露给面板与蓝图的指针 | `UPROPERTY(Transient)`（或直接 `UPROPERTY()`） |
+| 私有封装但允许蓝图读取的配置项 | `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "...", meta = (AllowPrivateAccess = "true"))` |
+
+---
+
+## 自测检查
+
+确认以下 4 个问题都能准确回答，再进入下一节：
+
+- [ ] 为什么 `CreateDefaultSubobject` 创建的组件指针应该标 `VisibleAnywhere` 而不是 `EditAnywhere`？两者在编辑器面板上有什么本质区别？
+- [ ] `EditDefaultsOnly` 和 `EditInstanceOnly` 分别适用于什么数据？为什么不应该把所有属性全写成 `EditAnywhere`？
+- [ ] 为什么把 `UPROPERTY(BlueprintReadOnly)` 放进 `private:` 区块会报错？如何既保持 C++ 私有封装又让蓝图能访问？
+- [ ] 如果你有一个运行期动态填充的 `TMap<FName, TObjectPtr<UObject>>` 缓存，为什么既要加 `UPROPERTY()` 又建议加上 `Transient`？

@@ -1,623 +1,272 @@
-# 11.2 Blackboard与AIController：AI的"记忆"和"大脑"
+# 11.2 Blackboard、AIController 与视觉感知
 
-> **目标**：掌握Blackboard（AI共享内存）的使用方法，理解AIController的核心API，并初步了解AI感知系统。
+行为树只是“静态的决策流程图资产”，要让关卡里的怪物真正动起来、看得见玩家、记得住目标，必须把五个零件接在一起：**`ACharacter`（身体）← `AAIController`（大脑）↔ `UBlackboardComponent`（记忆）+ `UAIPerceptionComponent`（感官）+ `NavMesh`（地图）**。
 
----
-
-## 第一部分：Blackboard —— AI的"共享内存"
-
-### 什么是Blackboard？
-
-想象教室里的**黑板**：老师在上面写"今天的作业是XXX"，所有学生都能看到。UE的Blackboard就是这个概念，它是行为树中所有节点共享的**键值对存储空间**。
-
-```
-┌─────────────────────────────────────────────┐
-│              Blackboard（黑板）               │
-│                                             │
-│   Key: "TargetActor"    Value: <玩家Pawn>  │  ← Task读取，去追击
-│   Key: "TargetLocation" Value: (100,200,0) │  ← Task读取，移动过去
-│   Key: "IsInCombat"     Value: true        │  ← Decorator读取，切换分支
-│   Key: "HealthPercent"  Value: 0.75        │  ← Decorator读取，判断是否逃跑
-│   Key: "AmmoCount"      Value: 30          │  ← Task读取，决定用哪种攻击
-│   Key: "PatrolIndex"    Value: 2           │  ← Task读取，去第2个巡逻点
-│                                             │
-│   Service写入数据 ↑  │  ↓ Task/Decorator读取数据 │
-│                     │                         │
-│   [Service: 更新    │   [Decorator:           │
-│    玩家位置到黑板]   │    TargetActor != null?] │
-└─────────────────────────────────────────────┘
-```
-
-> **记住一句话**：Service往黑板**写**数据，Decorator从黑板**读**数据做判断，Task从黑板**读**数据执行行为。
+这一节把这套完整链路在 C++ 里从头接通，并拆掉新手 99% 会踩中的两个大坑：`AutoPossessAI` 默认值坑和视觉感知阵营坑。
 
 ---
 
-### Blackboard的Key类型
+## 1. 模块依赖（`Build.cs`）
 
-Blackboard中的每个"Key"都有确定的类型。你需要在创建Blackboard资产时预先定义：
+AI 相关的头文件分散在 `AIModule`、`GameplayTasks` 和 `NavigationSystem` 三个模块里。因为你的自定义 AIController 头文件需要直接 `#include "AIController.h"`，请把它们加入 `<ProjectName>.Build.cs` 的 `PublicDependencyModuleNames`：
 
-| Key类型    | 存储的数据      | 用途举例                      |
-| ---------- | --------------- | ----------------------------- |
-| **Bool**   | true / false    | "IsInCombat"（是否在战斗中）  |
-| **Int**    | 整数            | "PatrolIndex"（巡逻点索引）   |
-| **Float**  | 浮点数          | "HealthPercent"（血量百分比） |
-| **String** | 字符串          | "CurrentStateName"（调试用）  |
-| **Vector** | (X, Y, Z) 坐标  | "TargetLocation"（目标位置）  |
-| **Object** | 任何UObject指针 | "TargetActor"（目标Actor）    |
-| **Enum**   | 枚举值          | "AIState"（AI状态枚举）       |
-| **Class**  | UClass类型      | "EnemyClass"（敌人类）        |
-
-### 在编辑器中创建Blackboard
-
-```
-步骤1: 创建Blackboard资产
-  Content Browser（内容浏览器）
-    → 右键
-    → Artificial Intelligence（人工智能）
-    → Blackboard
-    → 命名：BB_Monster
-
-步骤2: 打开Blackboard，添加Key
-  点击 "New Key" 按钮
-    → 选择类型（比如 Object）
-    → 命名为 "TargetActor"
-    → 重复添加你需要的所有Key
-
-步骤3: 关联到行为树
-  打开你的 Behavior Tree 资产
-    → 右侧 Details 面板
-    → Behavior Tree 分类
-    → Blackboard Asset：选择 BB_Monster
-```
-
-### Blackboard中的Key命名规范
-
-```
-✅ 推荐的命名规范：
-  TargetActor          ← 目标Actor（Object类型）
-  TargetLocation       ← 目标位置（Vector类型）
-  IsInCombat           ← 是否战斗（Bool类型，Is前缀）
-  bHasEnemySighted     ← 是否看到敌人（Bool类型，b前缀）
-  PatrolIndex          ← 巡逻索引（Int类型）
-  HomeLocation         ← 初始位置（Vector类型）
-  MoveToLocation       ← 移动目标位置（Vector类型）
-
-❌ 不推荐的命名：
-  enemy                ← 全小写，不够明确
-  pos                  ← 太短，不知道是什么位置
-  flag1                ← 无意义的名字
-  IsTheTargetAvailable ← 太啰嗦
+```csharp
+// MyGame.Build.cs
+PublicDependencyModuleNames.AddRange(new string[]
+{
+    "Core",
+    "CoreUObject",
+    "Engine",
+    "InputCore",
+    "AIModule",          // AAIController、行为树、黑板、AI 感知
+    "GameplayTasks",     // 行为树任务底层依赖，不加常在链接阶段报 LNK2019
+    "NavigationSystem"   // UNavigationSystemV1 与寻路查询
+});
 ```
 
 ---
 
-## 第二部分：在C++中操作Blackboard
+## 2. AI 架构如何串联？
 
-### 获取Blackboard组件
-
-```cpp
-// 在AIController或任何可以访问AIController的地方：
-
-// 步骤1: 获取AIController
-AAIController* AIController = Cast<AAIController>(GetController());
-if (!AIController)
-{
-    return;  // AI控制器不存在，无法继续
-}
-
-// 步骤2: 从AIController获取Blackboard组件
-UBlackboardComponent* Blackboard = AIController->GetBlackboardComponent();
-if (!Blackboard)
-{
-    return;  // 黑板组件未初始化，可能是行为树还没启动
-}
+```text
+ACharacter (身体：胶囊体、模型、CharacterMovement)
+   │  配置 AIControllerClass + AutoPossessAI
+   ▼ 被引擎自动控制（Possess）
+AAIController (大脑：仅存在于服务器/单机)
+   ├── UBehaviorTreeComponent  ← 执行 BT 资产（由 RunBehaviorTree 自动创建启动）
+   ├── UBlackboardComponent    ← 存 Key-Value 记忆（由 RunBehaviorTree 按 BT 绑定的 BB 资产初始化）
+   └── UAIPerceptionComponent  ← 听觉/视觉/受击感知，触发回调把目标写进黑板
 ```
 
-> **关键**：`GetBlackboardComponent()` 返回的是 `UBlackboardComponent*`，它是 `UActorComponent` 的子类，挂在AIController上。
+### 身体端（`ACharacter`）必须注意的一个默认值坑
 
-### 写入数据到Blackboard（SetValueAsXXX）
+在 `APawn` 基类中，`AutoPossessAI` 的默认值是 **`EAutoPossessAI::PlacedInWorld`**！
 
-Blackboard提供了类型安全的 `SetValueAsXXX` 系列函数：
+- 手动拖进关卡的怪物：正常分配 `AIControllerClass`，正常行动。
+- 运行时用 **`GetWorld()->SpawnActor<AEnemyCharacter>(...)`** 刷出来的怪物：**不会生成 AIController，站在原地当木头人！**
 
-```cpp
-// 假设已经拿到了 UBlackboardComponent* Blackboard
-
-// --- 写入Bool ---
-// SetValueAsBool(黑板Key名, 值);
-Blackboard->SetValueAsBool(TEXT("IsInCombat"), true);
-// TEXT("IsInCombat")  ← 必须是Blackboard资产中已经定义过的Key名
-// true                ← 要写入的布尔值
-
-// --- 写入Int ---
-Blackboard->SetValueAsInt(TEXT("PatrolIndex"), 2);
-// 让AI去第3个巡逻点（索引从0开始）
-
-// --- 写入Float ---
-Blackboard->SetValueAsFloat(TEXT("HealthPercent"), 0.75f);
-// 血量75%
-
-// --- 写入Vector（位置/方向）---
-FVector TargetPos(1000.0f, 500.0f, 0.0f);    // 目标位置 (X=1000, Y=500, Z=0)
-Blackboard->SetValueAsVector(TEXT("TargetLocation"), TargetPos);
-
-// --- 写入Object（Actor引用）---
-AActor* Player = GetWorld()->GetFirstPlayerController()->GetPawn();
-Blackboard->SetValueAsObject(TEXT("TargetActor"), Player);
-// 黑板中的 TargetActor Key 现在指向玩家Pawn
-
-// --- 写入String ---
-Blackboard->SetValueAsString(TEXT("CurrentState"), TEXT("Chasing"));
-// 调试查看AI当前状态
-
-// --- 写入Enum ---
-// 需要先在项目中定义EAIState枚举，并在Blackboard中创建对应Key
-Blackboard->SetValueAsEnum(TEXT("AIState"), static_cast<uint8>(EAIState::Attacking));
-// 枚举在Blackboard中存储为uint8
-```
-
-### 从Blackboard读取数据（GetValueAsXXX）
+因此，敌人角色构造函数中务必明确改掉它：
 
 ```cpp
-// --- 读取Bool ---
-bool bIsInCombat = Blackboard->GetValueAsBool(TEXT("IsInCombat"));
-// ⚠️ 注意：如果Key名在Blackboard中不存在，会触发断言（Assert），导致编辑器崩溃！
-// ⚠️ 因此必须确保Key名拼写正确！
-
-// --- 读取Int ---
-int32 PatrolIndex = Blackboard->GetValueAsInt(TEXT("PatrolIndex"));
-
-// --- 读取Float ---
-float Health = Blackboard->GetValueAsFloat(TEXT("HealthPercent"));
-
-// --- 读取Vector ---
-FVector TargetPos = Blackboard->GetValueAsVector(TEXT("TargetLocation"));
-
-// --- 读取Object（需要Cast到具体类型）---
-AActor* TargetActor = Cast<AActor>(
-    Blackboard->GetValueAsObject(TEXT("TargetActor"))
-);
-// GetValueAsObject返回UObject*，需要用Cast转换为具体类型
-
-// --- 读取String ---
-FString CurrentState = Blackboard->GetValueAsString(TEXT("CurrentState"));
-
-// --- 读取Enum ---
-uint8 RawEnum = Blackboard->GetValueAsEnum(TEXT("AIState"));
-EAIState State = static_cast<EAIState>(RawEnum);
-```
-
-### Blackboard Key的安全检查
-
-```cpp
-// ✅ 正确做法：使用前检查Key是否存在
-UBlackboardComponent* BB = GetBlackboardComponent();
-if (!BB) return;  // 先检查黑板是否存在
-
-// 检查Key是否在这个Blackboard中定义过
-FName KeyName = TEXT("TargetActor");
-if (BB->IsValidKey(KeyName))  // 如果Key存在...
+// EnemyCharacter.cpp（构造函数片段）
+AEnemyCharacter::AEnemyCharacter()
 {
-    AActor* Target = Cast<AActor>(BB->GetValueAsObject(KeyName));
-    // ...安全地使用数据
+    AIControllerClass = AEnemyAIController::StaticClass();
+    // ✅ 无论手动摆在关卡里，还是运行时 SpawnActor 生成，都会自动分配 AIController
+    AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
 }
-else
-{
-    // ❌ Key名拼错了或没有在Blackboard资产中定义
-    UE_LOG(LogTemp, Error, TEXT("Blackboard中不存在Key: %s"), *KeyName.ToString());
-}
-```
-
-### ClearValue：清空某个Key
-
-```cpp
-// 清空某个Key的值，恢复到默认状态
-Blackboard->ClearValue(TEXT("TargetActor"));
-// 之后获取会得到nullptr（Object类型）或0（数值类型）或false（Bool类型）
 ```
 
 ---
 
-## 第三部分：AIController —— AI的"大脑"
+## 3. `AAIController` 启动行为树与操作黑板
 
-### AIController在继承链中的位置
-
-```
-Controller（控制器基类——控制Pawn的大脑）
-├── APlayerController（玩家控制器——接收玩家输入）
-└── AAIController（AI控制器——由行为树驱动）
-    └── AMonsterAIController（你自己创建的AI控制器子类）
-```
-
-> **核心理解**：Controller是"大脑"，Pawn是"身体"。玩家的大脑是PlayerController（响应键盘鼠标），AI的大脑是AIController（响应行为树）。
-
-### 创建自定义AIController
+启动行为树的标准时机是重写 **`OnPossess(APawn* InPawn)`**（而不是 `BeginPlay()`——因为 `BeginPlay` 时控制器未必已经附身到 Pawn，且重新附身新 Pawn 时不会再走 `BeginPlay`）：
 
 ```cpp
-// MonsterAIController.h
+void AEnemyAIController::OnPossess(APawn* InPawn)
+{
+    Super::OnPossess(InPawn);
+
+    if (IsValid(BehaviorTreeAsset))
+    {
+        // 自动根据 BT 资产关联的 BlackboardData 创建并初始化 UBlackboardComponent，然后运行树
+        RunBehaviorTree(BehaviorTreeAsset);
+
+        // 必须在 RunBehaviorTree 之后才能安全拿到 GetBlackboardComponent()
+        if (UBlackboardComponent* BB = GetBlackboardComponent())
+        {
+            BB->SetValueAsVector(TEXT("HomeLocation"), InPawn->GetActorLocation());
+        }
+    }
+}
+```
+
+### C++ 读写 `UBlackboardComponent` 速查
+
+| 操作 | API 写法 | 注意事项 |
+| :--- | :--- | :--- |
+| 写 Object | `BB->SetValueAsObject(TEXT("TargetActor"), Target)` | 编辑器中该 Key 的 `Base Class` 需设为 `Actor` 或对应父类 |
+| 写 Vector / Bool / Float | `BB->SetValueAsVector(...)` / `SetValueAsBool(...)` / `SetValueAsFloat(...)` | 键名区分大小写，必须与 Blackboard 资产一致 |
+| 读 Object | `Cast<AActor>(BB->GetValueAsObject(TEXT("TargetActor")))` | 返回 `UObject*`，需 `Cast` 并用 `IsValid()` 校验 |
+| 清空键值 | `BB->ClearValue(TEXT("TargetActor"))` | 触发监听该键的 `Blackboard` Decorator（如 `Is Set` 变假） |
+| 校验 Key 是否存在 | `BB->GetKeyID(KeyName) != FBlackboard::InvalidKey` | `IsValidKey()` 接收的是 `FBlackboard::FKey`（数字 ID），不是 `FName` |
+
+> 在 `UBlackboardComponent` 中，传了不存在的 Key 名并不会让编辑器直接 Assert 崩溃，而是会静默失败并返回默认值（`nullptr`/`false`/`0`），排查起来非常隐蔽——因此下一节在自定义 Task/Service 中我们会改用 `FBlackboardKeySelector` 彻底杜绝硬编码键名。
+
+---
+
+## 4. `UAIPerceptionComponent` 视觉感知实战
+
+比起在 `Tick` 里自己写夹角点乘 + 射线检测判断“能不能看到玩家”，UE 原生的 `UAIPerceptionComponent` 支持视觉、听觉、受击感知，并且内置了高效的分帧检测和视线遮挡检查。
+
+### 头号新手踩坑：`DetectionByAffiliation` 阵营过滤！
+
+无数新手配完 `UAISenseConfig_Sight`、把视野半径调成 5000cm，玩家贴脸跳舞，AI 依然视而不见。原因 99% 是这一行没写：
+
+```cpp
+// ❌ 踩坑：只设了半径和视角，没管 DetectionByAffiliation
+// UE 默认把所有未实现 IGenericTeamAgentInterface 的 Actor（包括你的玩家和怪物）全归类为 Neutral（中立）！
+// 而 bDetectNeutrals 默认是 false → AI 把所有中立生物当空气，谁也看不见！
+
+// ✅ 必须显式打开 bDetectNeutrals（在实现完整阵营接口前，建议把需要的阵营全勾上）
+SightConfig->DetectionByAffiliation.bDetectEnemies = true;
+SightConfig->DetectionByAffiliation.bDetectNeutrals = true;
+SightConfig->DetectionByAffiliation.bDetectFriendlies = false;
+```
+
+### 完整的 `AEnemyAIController` 实现（行为树 + 视觉感知写黑板）
+
+```cpp
+// EnemyAIController.h
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AIController.h"                    // AAIController的头文件
-#include "MonsterAIController.generated.h"   // ⚠️ 必须最后一个include！
+#include "AIController.h"
+#include "Perception/AIPerceptionTypes.h"  // FAIStimulus 完整定义，用作 UFUNCTION 参数必须包含
+#include "EnemyAIController.generated.h"
 
-/**
- * 怪物AI控制器
- * 职责：管理行为树、黑板、AI感知
- */
+class UBehaviorTree;
+class UAIPerceptionComponent;
+class UAISenseConfig_Sight;
+
 UCLASS()
-class MYGAME_API AMonsterAIController : public AAIController
+class MYGAME_API AEnemyAIController : public AAIController
 {
-    GENERATED_BODY()  // UE反射系统必需的宏
+    GENERATED_BODY()
 
 public:
-    // 构造函数——在这里设置AI的基础配置
-    AMonsterAIController();
+    AEnemyAIController();
 
 protected:
-    // BeginPlay：游戏开始时调用，初始化AI系统
     virtual void BeginPlay() override;
-
-    // OnPossess：当这个控制器"占领"一个Pawn时调用
-    // 这是启动行为树的最佳时机！
     virtual void OnPossess(APawn* InPawn) override;
 
-    // OnUnPossess：当控制器不再控制Pawn时调用（AI死亡等）
-    virtual void OnUnPossess() override;
-
-    // --- 行为树相关成员变量 ---
-    // UPROPERTY(EditAnywhere) 让策划可以在编辑器中指定行为树资产
-    // 而不需要硬编码路径
     UPROPERTY(EditDefaultsOnly, Category = "AI")
-    class UBehaviorTree* BehaviorTreeAsset;
-    // EditDefaultsOnly：只能在蓝图类默认值中编辑，运行时不可改
-    // Category = "AI"：在编辑器中归到"AI"分类下
+    TObjectPtr<UBehaviorTree> BehaviorTreeAsset;
 
-    // --- 行为树组件相关 ---
-    // AAIController已经内置了这些组件，不需要手动创建
-    // UBehaviorTreeComponent*  ← 继承自AAIController::GetBrainComponent()
-    // UBlackboardComponent*    ← 继承自AAIController::GetBlackboardComponent()
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AI|Perception")
+    TObjectPtr<UAIPerceptionComponent> AIPerceptionComp;
+
+    UPROPERTY()
+    TObjectPtr<UAISenseConfig_Sight> SightConfig;
+
+    UFUNCTION()
+    void HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus Stimulus);
 };
 ```
 
 ```cpp
-// MonsterAIController.cpp
-#include "MonsterAIController.h"
-#include "BehaviorTree/BehaviorTree.h"               // 行为树资产
-#include "BehaviorTree/BlackboardComponent.h"        // 黑板组件
-#include "BehaviorTree/BehaviorTreeComponent.h"      // 行为树组件
-#include "Perception/AIPerceptionComponent.h"        // AI感知组件
-#include "Perception/AISenseConfig_Sight.h"           // 视觉感知配置
+// EnemyAIController.cpp
+#include "EnemyAIController.h"
+#include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BlackboardComponent.h"
+#include "Perception/AIPerceptionComponent.h"
+#include "Perception/AISenseConfig_Sight.h"
+#include "Perception/AISense_Sight.h"
+#include "GameFramework/Character.h"
 
-// 构造函数
-AMonsterAIController::AMonsterAIController()
+AEnemyAIController::AEnemyAIController()
 {
-    // 设置行为树组件在Tick时自动更新
-    // PrimaryActorTick.bCanEverTick 在AAIController中默认可能为false
-    // 但对于某些需要手动Tick的逻辑，可以设置为true
-    PrimaryActorTick.bCanEverTick = true;
+    AIPerceptionComp = CreateDefaultSubobject<UAIPerceptionComponent>(TEXT("AIPerceptionComp"));
+    // 注册给基类 AAIController，让 Gameplay Debugger 等引擎工具能识别到这个感知组件
+    SetPerceptionComponent(*AIPerceptionComp);
+
+    SightConfig = CreateDefaultSubobject<UAISenseConfig_Sight>(TEXT("SightConfig"));
+    SightConfig->SightRadius = 1500.0f;                 // 15 米内能发现目标
+    SightConfig->LoseSightRadius = 2000.0f;             // 超过 20 米才丢失（比发现半径大，防止边界反复横跳）
+    SightConfig->PeripheralVisionAngleDegrees = 65.0f;  // 单侧半角 65°（总视野扇形 130°）
+    SightConfig->SetMaxAge(5.0f);                       // 刺激信息最长保留 5 秒
+
+    // 关键：未配置 IGenericTeamAgentInterface 时玩家属于 Neutral，不开启此项什么都看不见
+    SightConfig->DetectionByAffiliation.bDetectEnemies = true;
+    SightConfig->DetectionByAffiliation.bDetectNeutrals = true;
+    SightConfig->DetectionByAffiliation.bDetectFriendlies = false;
+
+    AIPerceptionComp->ConfigureSense(*SightConfig);
+    AIPerceptionComp->SetDominantSense(UAISense_Sight::StaticClass());
 }
 
-void AMonsterAIController::BeginPlay()
-{
-    // 调用父类的BeginPlay（必须！）
-    Super::BeginPlay();
-
-    // 如果在蓝图中设置了行为树资产，就在这里不做特别的初始化
-    // 行为树的启动会在 OnPossess 中进行
-}
-
-void AMonsterAIController::OnPossess(APawn* InPawn)
-{
-    // 先调用父类的OnPossess——让AAIController完成基础初始化
-    Super::OnPossess(InPawn);
-
-    // 检查是否在蓝图中配置了行为树资产
-    if (BehaviorTreeAsset != nullptr)
-    {
-        // 方法1：使用RunBehaviorTree启动行为树（推荐，最简单）
-        // 这个函数会自动初始化Blackboard和BehaviorTreeComponent
-        RunBehaviorTree(BehaviorTreeAsset);
-
-        // ⚠️ RunBehaviorTree内部做了以下事情：
-        // 1. 如果关联了Blackboard资产，自动创建/初始化UBlackboardComponent
-        // 2. 启动UBehaviorTreeComponent
-        // 3. 开始从Root节点每帧执行行为树
-
-        UE_LOG(LogTemp, Log, TEXT("行为树已启动，AI正在思考..."));
-    }
-    else
-    {
-        UE_LOG(LogTemp, Warning, TEXT("⚠️ 未设置行为树资产！AI不会执行任何行为。"));
-    }
-}
-
-void AMonsterAIController::OnUnPossess()
-{
-    // 停止行为树运行
-    // RunBehaviorTree启动的行为树会自动在OnUnPossess时清理
-    // 但如果有额外的清理逻辑，写在这里
-
-    Super::OnUnPossess();
-}
-```
-
-### RunBehaviorTree 详解
-
-```cpp
-// RunBehaviorTree是启动行为树的推荐方式
-// 函数签名：
-// void AAIController::RunBehaviorTree(UBehaviorTree* BTAsset);
-
-// ✅ 正确做法：
-void AMonsterAIController::OnPossess(APawn* InPawn)
-{
-    Super::OnPossess(InPawn);
-
-    // 方式1: 使用蓝图设置的资产
-    if (BehaviorTreeAsset)
-    {
-        RunBehaviorTree(BehaviorTreeAsset);
-    }
-
-    // 方式2: 使用硬编码路径（不推荐，策划不能换行为树）
-    // UBehaviorTree* BT = LoadObject<UBehaviorTree>(
-    //     nullptr,
-    //     TEXT("/Game/AI/BT_Monster")
-    // );
-    // if (BT) RunBehaviorTree(BT);
-}
-
-// ❌ 错误做法：在构造函数中启动行为树
-AMonsterAIController::AMonsterAIController()
-{
-    // RunBehaviorTree(XXX);  ← 错误！此时还没有Pawn，组件未初始化
-}
-```
-
-### 控制Pawn移动的API
-
-AIController提供了专门用于AI移动的函数：
-
-```cpp
-// --- MoveTo系列：让AI移动到目标位置/Actor ---
-
-// 最简单：移动到某个Actor（自动跟随移动中的Actor）
-AActor* Target = /* ... */;
-EPathFollowingRequestResult::Type Result = MoveToActor(
-    Target,            // 目标Actor
-    100.0f,            // 可接受半径（距离目标100cm以内就算到达）
-    true,              // bStopOnOverlap？重叠时停止？
-    true,              // bUsePathfinding？使用寻路？
-    false,             // bCanStrafe？可以侧移？
-    nullptr,           // FilterClass？导航过滤器类
-    false              // bAllowPartialPath？允许部分路径？
-);
-
-// 移动到某个位置（世界坐标）
-FVector TargetLocation(1000.0f, 500.0f, 0.0f);
-MoveToLocation(
-    TargetLocation,    // 目标位置
-    50.0f,             // 可接受半径
-    true,              // bStopOnOverlap
-    true,              // bUsePathfinding
-    false,             // bProjectDestinationToNavigation（投影到导航网格）
-    false,             // bCanStrafe
-    nullptr,           // FilterClass
-    false              // bAllowPartialPath
-);
-
-// --- 停止移动 ---
-StopMovement();  // 立即停止当前的移动
-
-// --- 查询移动状态 ---
-EPathFollowingStatus::Type Status = GetMoveStatus();
-// 返回值：
-//   Idle      ← 没有在移动
-//   Waiting   ← 等待寻路计算完成
-//   Paused    ← 移动被暂停
-//   Moving    ← 正在移动
-
-// --- 移动完成回调 ---
-// 可以绑定委托来监听移动完成：
-// AITask_MoveTo 返回的Task上有 OnRequestFinished 委托
-```
-
-### 设置AI的朝向
-
-```cpp
-// --- 让AI面向某个位置 ---
-FVector LookAtPoint(1000.0f, 0.0f, 0.0f);
-SetFocus(LookAtPoint);  // 让AI平滑地转向看向这个位置
-
-// --- 让AI面向某个Actor ---
-AActor* TargetActor = /* ... */;
-SetFocus(TargetActor);  // AI会持续看向这个Actor
-
-// --- 清除焦点（不再盯着任何东西）---
-ClearFocus(EAIFocusPriority::Gameplay);
-```
-
----
-
-## 第四部分：AI感知系统（AIPerception）简介
-
-### 什么是AIPerception？
-
-AI感知系统让AI能够"看"到玩家、"听"到脚步声、"感知"到伤害来源。它通过**感知组件（AIPerceptionComponent）**工作。
-
-```
-┌──────────────────────────────────────────────────┐
-│                 AI感知系统架构                      │
-│                                                  │
-│  AAIController                                   │
-│  ├── AIPerceptionComponent（感知组件）             │
-│  │   ├── AISenseConfig_Sight（视觉配置）           │
-│  │   │   ├── 视野半径：2000cm (20米)              │
-│  │   │   ├── 视野半角：60°（前方120°锥形）         │
-│  │   │   └── 检测类型：仅敌人                    │
-│  │   ├── AISenseConfig_Hearing（听觉配置）         │
-│  │   │   ├── 听觉半径：1500cm (15米)              │
-│  │   │   └── 检测类型：脚步声、枪声              │
-│  │   └── AISenseConfig_Damage（伤害感知配置）      │
-│  │       └── 自动感知伤害来源                     │
-│  └── ...                                         │
-└──────────────────────────────────────────────────┘
-```
-
-### AI感知的基本概念
-
-| 概念                          | 解释                                             |
-| ----------------------------- | ------------------------------------------------ |
-| **AIPerceptionComponent**     | 挂在AIController上的组件，管理所有感官           |
-| **AISense**                   | 一种具体的感官类型（视觉、听觉、伤害）           |
-| **AISenseConfig**             | 感官的配置参数（范围、角度等）                   |
-| **AIPerceptionStimuliSource** | 挂在被感知的对象上（如玩家），标记"我能被感知"   |
-| **Stimulus（刺激）**          | 一次具体的感知事件（"玩家跑过去了"、"枪声响了"） |
-
-### 最常用的感知：视觉（Sight）
-
-```cpp
-// 在AIController中配置AI视觉感知：
-
-void AMonsterAIController::BeginPlay()
+void AEnemyAIController::BeginPlay()
 {
     Super::BeginPlay();
 
-    // 获取或创建感知组件（AAIController可能已经自带了一个）
-    UAIPerceptionComponent* PerceptionComp = GetAIPerceptionComponent();
-    if (!PerceptionComp)
+    // 在 BeginPlay 绑定动态委托，避免蓝图 CDO 序列化脏数据
+    if (IsValid(AIPerceptionComp))
     {
-        // 如果没有，需要手动创建
-        PerceptionComp = CreateDefaultSubobject<UAIPerceptionComponent>(
-            TEXT("PerceptionComponent")
-        );
+        AIPerceptionComp->OnTargetPerceptionUpdated.AddDynamic(
+            this, &AEnemyAIController::HandleTargetPerceptionUpdated);
     }
-
-    // 创建视觉感知配置
-    UAISenseConfig_Sight* SightConfig = CreateDefaultSubobject<UAISenseConfig_Sight>(
-        TEXT("SightConfig")
-    );
-
-    // 配置视觉参数
-    SightConfig->SightRadius = 1500.0f;       // 能看到的最远距离（15米）
-    SightConfig->LoseSightRadius = 2000.0f;   // 失去视野的距离（20米，比看到远一点避免抖动）
-    SightConfig->PeripheralVisionAngleDegrees = 60.0f;  // 周边视觉半角（前方120°锥形）
-    SightConfig->DetectionByAffiliation.bDetectEnemies = true;    // 检测敌人
-    SightConfig->DetectionByAffiliation.bDetectNeutrals = true;   // 检测中立
-    SightConfig->DetectionByAffiliation.bDetectFriendlies = false; // 不检测友军
-
-    // 将配置添加到感知组件
-    PerceptionComp->ConfigureSense(*SightConfig);
-
-    // ⚠️ 重要：设置感知更新时的回调函数
-    // 当AI感知到东西或丢失目标时，会触发这些回调
-    PerceptionComp->OnTargetPerceptionUpdated.AddDynamic(
-        this,    // 绑定到当前Controller
-        &AMonsterAIController::OnTargetPerceptionUpdated  // 回调函数
-    );
-
-    UE_LOG(LogTemp, Log, TEXT("AI视觉感知系统已初始化。视野半径: %f"), SightConfig->SightRadius);
 }
 
-// 感知更新回调
-void AMonsterAIController::OnTargetPerceptionUpdated(AActor* Actor, FAIStimulus Stimulus)
+void AEnemyAIController::OnPossess(APawn* InPawn)
 {
-    // Actor：被感知到的目标Actor
-    // Stimulus：感知事件的详细信息
+    Super::OnPossess(InPawn);
+
+    if (IsValid(BehaviorTreeAsset))
+    {
+        RunBehaviorTree(BehaviorTreeAsset);
+
+        if (UBlackboardComponent* BB = GetBlackboardComponent())
+        {
+            BB->SetValueAsVector(TEXT("HomeLocation"), InPawn->GetActorLocation());
+        }
+    }
+}
+
+void AEnemyAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus Stimulus)
+{
+    UBlackboardComponent* BB = GetBlackboardComponent();
+    if (!IsValid(BB) || !IsValid(Actor))
+    {
+        return;
+    }
+
+    // 只追踪玩家控制的 Pawn，避免怪物把其他怪物当成敌人
+    APawn* SensedPawn = Cast<APawn>(Actor);
+    if (!IsValid(SensedPawn) || !SensedPawn->IsPlayerControlled())
+    {
+        return;
+    }
 
     if (Stimulus.WasSuccessfullySensed())
     {
-        // ✅ 成功感知到目标！
-        UE_LOG(LogTemp, Log, TEXT("AI看到了: %s"), *Actor->GetName());
-
-        // 将感知到的目标写入Blackboard
-        UBlackboardComponent* BB = GetBlackboardComponent();
-        if (BB)
-        {
-            BB->SetValueAsObject(TEXT("TargetActor"), Actor);
-            // 现在行为树中的Decorator就可以读取到 TargetActor 了
-        }
+        BB->SetValueAsObject(TEXT("TargetActor"), SensedPawn);
+        BB->SetValueAsVector(TEXT("LastKnownLocation"), Stimulus.StimulusLocation);
     }
     else
     {
-        // ❌ 目标丢失（跑出了视野范围）
-        UE_LOG(LogTemp, Log, TEXT("AI丢失了目标: %s"), *Actor->GetName());
-
-        // 清空黑板中的目标
-        UBlackboardComponent* BB = GetBlackboardComponent();
-        if (BB)
-        {
-            BB->ClearValue(TEXT("TargetActor"));
-        }
+        // 视野丢失：记录最后目击点并清空目标，触发行为树 Decorator 中断追击
+        BB->SetValueAsVector(TEXT("LastKnownLocation"), Stimulus.StimulusLocation);
+        BB->ClearValue(TEXT("TargetActor"));
     }
 }
 ```
 
-### AI视觉的"锥形视野"
-
-```
-                  视野半径 1500cm
-                  ┌──────────────┐
-                  │              │
-              ╱   │              │   ╲
-            ╱     │              │     ╲
-          ╱       │              │       ╲
-        ╱   60°   │    AI位置    │   60°   ╲   ← 总共120°视野
-      ╱           │     👾      │           ╲
-    ╱             │              │             ╲
-  ╱               └──────────────┘               ╲
-
-AI前方120° 锥形区域 = 视野
-AI身后240° = 盲区（除非听觉能听到）
-```
-
-### 其他感知类型速览
-
-```cpp
-// 听觉感知（听到脚步声、枪声）
-UAISenseConfig_Hearing* HearingConfig = CreateDefaultSubobject<UAISenseConfig_Hearing>(TEXT("Hearing"));
-HearingConfig->HearingRange = 2000.0f;  // 听觉范围20米
-HearingConfig->DetectionByAffiliation.bDetectEnemies = true;
-
-// 伤害感知（自动感知伤害来源，不需要特殊配置就可以检测谁打了AI）
-UAISenseConfig_Damage* DamageConfig = CreateDefaultSubobject<UAISenseConfig_Damage>(TEXT("Damage"));
-
-// 添加到感知组件
-PerceptionComp->ConfigureSense(*SightConfig);
-PerceptionComp->ConfigureSense(*HearingConfig);
-PerceptionComp->ConfigureSense(*DamageConfig);
-```
-
-> 在后续的 "04-章节案例" 中我们会完整地配置和使用AI感知系统。
+> **为什么普通玩家不用额外加组件就能被看到？**
+> UE 的视觉感知系统默认开启 `bAutoRegisterAllPawnsAsSources = true`，所有 `APawn`（含 `ACharacter`）都会自动向视觉系统注册为刺激源。如果你想让一个非 Pawn 的普通 Actor（如响铃、诱饵箱）也能被感知到，给它挂一个 `UAIPerceptionStimuliSourceComponent` 并注册对应 Sense 即可。
 
 ---
 
-## ❌ 常见误区
+## 5. NavMesh 导航网格配置
 
-| 误区                                       | 为什么错                            | ✅ 正确做法                                 |
-| ------------------------------------------ | ----------------------------------- | ------------------------------------------- |
-| 在Task中直接调用FindAllActorsOfClass找玩家 | 每帧扫描全场景，性能极差            | 用AIPerception系统，由感知回调通知          |
-| SetValueAsXxx的Key名随意写                 | Key不在Blackboard中会导致编辑器崩溃 | 先在Blackboard资产中创建Key，再在代码中使用 |
-| 在OnPossess之前调用GetBlackboardComponent  | 黑板还没初始化，返回nullptr         | 在OnPossess中或之后使用                     |
-| RunBehaviorTree后手动初始化Blackboard      | RunBehaviorTree已经自动处理了       | 直接用GetBlackboardComponent即可            |
-| 忘记OnUnPossess中清理                      | AI死亡时行为树可能还在跑            | 确保OnUnPossess中停止                       |
-| 使用TEXT("中文Key名")                      | 编辑器中不支持中文Key名             | 使用英文Key名                               |
+有了行为树和目标坐标，行为树里的 `Move To` 节点仍然可能一步不动、瞬间返回 `Failed`——最常见的原因是场景里**没铺导航网格（NavMesh）**。
 
----
+编辑器配置只需 3 步：
 
-## 完成检查清单
+1. 在编辑器顶部工具栏点击 **快速添加（`+`）→ Volumes → Nav Mesh Bounds Volume**，拖入关卡。
+2. 调整它的位置与 **Scale（缩放）**，确保完全包住地面和 AI 需要活动的所有区域。
+3. 在 3D 视口中按下快捷键 **`P` 键**，开启导航网格预览——地面上会铺满一层**绿色网格**，代表 AI 可以正常寻路行走的区域（障碍物周围会自动挖空）。
 
-- [ ] 能用自己的话解释Blackboard的概念（"AI的共享内存"）
-- [ ] 能在编辑器中创建Blackboard资产并添加不同类型的Key
-- [ ] 能写出`GetBlackboardComponent()->SetValueAsVector(...)`的完整调用
-- [ ] 知道`GetValueAsObject`返回的类型需要`Cast`转换
-- [ ] 能写出一个完整的`AMyAIController`类（继承`AAIController`）
-- [ ] 知道在`OnPossess`中调用`RunBehaviorTree`启动行为树
-- [ ] 理解`MoveToActor`的参数含义（目标、半径、寻路等）
-- [ ] 能说出AI感知系统的三个核心组件（Component, Sense, Config）
-- [ ] 知道如何配置视觉感知（半径、角度、检测类型）
-- [ ] 理解`OnTargetPerceptionUpdated`回调的触发时机
+> **排查技巧**：如果按 `P` 键没看到绿色，检查：① Volume 的 Z 轴高度是否完全包裹了地面（不要只贴在地面上方）；② 地面静态网格是否有碰撞；③ 如果关卡有可移动的门或动态障碍物，在 **Edit → Project Settings → Engine → Navigation Mesh → Runtime → Runtime Generation** 改为 `Dynamic`（动态实时重建，否则默认静态烘焙不会响应物体移动）。
 
 ---
 
-> **下一步**：[11.3 自定义Task与Service](./03-自定义Task与Service.md)，学习如何用C++写自己的行为树节点。
+## 自测检查
+
+合上页面，确认你能准确回答下面 4 个问题：
+
+- [ ] 为什么手动拖进关卡的怪物能正常运行行为树，但用 `SpawnActor` 动态生成的怪物却站在原地不动？怎么修？
+- [ ] 在 `AAIController` 里，为什么推荐在 `OnPossess()` 而不是 `BeginPlay()` 调用 `RunBehaviorTree()`？
+- [ ] 配置完 `UAISenseConfig_Sight` 后，玩家就站在 AI 正前方，为什么 `OnTargetPerceptionUpdated` 一次也不触发？
+- [ ] `Move To` 节点在行为树里瞬间返回 `Failed`，在编辑器视口按哪个快捷键可以立刻排查导航网格是否覆盖成功？

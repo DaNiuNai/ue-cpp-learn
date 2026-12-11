@@ -1,294 +1,156 @@
-# 3.4 UFUNCTION 详解
+# 3.4 UFUNCTION 详解：蓝图暴露、引用参数陷阱与调试命令
 
-> **目标**：掌握UFUNCTION的说明符，理解蓝图如何调用C++函数，C++如何调用蓝图事件。
+普通 C++ 成员函数不需要写 `UFUNCTION()`——不加它反而编译更快、反射元数据更干净。只有当函数需要接入以下机制之一时，才需要贴 `UFUNCTION()`：
+
+- 暴露给蓝图调用或覆写
+- 绑定动态委托（如物理碰撞 `OnComponentBeginOverlap`、按钮点击 `OnClicked`）
+- 作为属性同步的 `OnRep` 回调或网络 RPC
+- 注册为编辑器 Details 面板按钮（`CallInEditor`）或控制台命令（`Exec`）
+
+这一节讲透面向蓝图的四大说明符、最容易翻车的引用参数引脚规则，以及极大提升研发效率的调试说明符。
 
 ---
 
-## 为什么需要UFUNCTION？
+## 1. 面向蓝图的四大核心说明符速览
+
+第 6 章会深入讲蓝图与 C++ 的混合架构，这里先把四个高频说明符的职责和 C++ 写法分清：
+
+| 说明符 | C++ 要不要写实现？ | 蓝图里能做什么？ | 典型用途 |
+| :--- | :--- | :--- | :--- |
+| **`BlueprintCallable`** | ✅ 在 `.cpp` 写正常实现 | 带白色执行引脚（Exec）调用 | 修改状态或执行动作（扣血、添加物品、开火） |
+| **`BlueprintPure`** | ✅ 在 `.cpp` 写正常实现 | **无执行引脚**的绿色纯函数节点 | 轻量无副作用只读查询（`GetHealthPercent()`） |
+| **`BlueprintImplementableEvent`** | ❌ **只写声明，禁止写函数体** | 由蓝图实现事件节点 | C++ 触发时机、交给蓝图播音效/UI 动画 |
+| **`BlueprintNativeEvent`** | ✅ 在 `.cpp` 实现 `FuncName_Implementation` | 可选覆写，不覆写则走 C++ 默认实现 | 有通用 C++ 逻辑、允许特定蓝图子类定制 |
 
 ```cpp
-// 没有UFUNCTION
-void TakeDamage(float Amount);  // 只是一个普通C++函数
-// 蓝图看不到它，不能调用它
-
-// 有UFUNCTION
-UFUNCTION(BlueprintCallable)
-void TakeDamage(float Amount);  // 蓝图可以调用了！
-```
-
-UFUNCTION让UE的反射系统知道这个函数，给了它额外的"超能力"。
-
----
-
-## UFUNCTION说明符分类速查
-
-### 蓝图交互类（最常用）
-
-| 说明符                        | C++端              | 蓝图端           | 使用场景                      |
-| ----------------------------- | ------------------ | ---------------- | ----------------------------- |
-| `BlueprintCallable`           | 有实现             | 可调用           | C++写了逻辑，蓝图来调用       |
-| `BlueprintImplementableEvent` | **无实现**         | 写实现           | C++定义接口，蓝图实现逻辑     |
-| `BlueprintNativeEvent`        | 有默认实现         | **可选覆写**     | C++有默认逻辑，蓝图可选择覆写 |
-| `BlueprintPure`               | 有实现，不能改状态 | 可调用（纯函数） | 计算/查询函数，不修改任何东西 |
-
-### 网络类（第12章详解）
-
-| 说明符           | 效果                         |
-| ---------------- | ---------------------------- |
-| `Server`         | 只在服务器上执行             |
-| `Client`         | 只在拥有该Actor的客户端执行  |
-| `NetMulticast`   | 服务器调用，服务器和相关客户端执行 |
-| `Reliable`       | 连接正常时重传直到确认（RPC） |
-| `Unreliable`     | 不保证送达（高频调用用这个） |
-| `WithValidation` | 服务器RPC需要验证函数        |
-
-### 其他
-
-| 说明符         | 效果                           |
-| -------------- | ------------------------------ |
-| `CallInEditor` | 可以在编辑器细节面板中点击调用 |
-| `Exec`         | 可以在控制台中输入命令调用     |
-| `Static`       | 静态函数                       |
-
----
-
-## BlueprintCallable — C++写了，蓝图调用
-
-```cpp
-// .h 声明
-UFUNCTION(BlueprintCallable, Category = "Combat")
-//        ─────────┬────────
-// 关键参数：蓝图可以调用这个函数
-void TakeDamage(float DamageAmount);
-
-UFUNCTION(BlueprintCallable, Category = "Combat")
-float GetHealthPercent() const;
-
-// .cpp 实现（照常写就行）
-void AMyCharacter::TakeDamage(float DamageAmount)
-{
-    Health -= DamageAmount;
-    if (Health <= 0.0f)
-    {
-        Die();
-    }
-}
-
-float AMyCharacter::GetHealthPercent() const
-{
-    return (MaxHealth > 0.0f) ? Health / MaxHealth : 0.0f;
-}
-```
-
-在蓝图中，你可以像调用蓝图函数一样调用这些C++实现的函数。
-
----
-
-## BlueprintImplementableEvent — C++定义，蓝图实现
-
-```cpp
-// .h 声明（注意：没有函数体！不写实现！）
-UFUNCTION(BlueprintImplementableEvent, Category = "Events")
-//        ──────────────┬─────────────
-// 函数签名在C++，实现在蓝图
-void OnHealthChanged(float NewHealth, float OldHealth);
-
-UFUNCTION(BlueprintImplementableEvent, Category = "Events")
-void OnPlayerDeath();
-
-// .cpp 中不需要实现！调用它会自动转到蓝图
-// 使用时像普通函数一样调用：
-void AMyCharacter::TakeDamage(float Amount)
-{
-    float OldHealth = Health;
-    Health -= Amount;
-    OnHealthChanged(Health, OldHealth);  // 调用 → 蓝图中的实现被执行
-}
-```
-
-在蓝图中：事件图表中会自动出现 `OnHealthChanged` 和 `OnPlayerDeath` 事件节点，你在蓝图里连线写逻辑。
-
----
-
-## BlueprintNativeEvent — C++有默认，蓝图可选覆写
-
-```cpp
-// .h 声明
-UFUNCTION(BlueprintNativeEvent, Category = "Combat")
-void CalculateDamage(float& OutDamage);
-//                     ↑ 引用参数：可以在函数内修改这个值
-
-// .cpp 实现（注意函数名后面有 _Implementation）
-void AMyCharacter::CalculateDamage_Implementation(float& OutDamage)
-//                           ──────────────
-//                     BlueprintNativeEvent的实现函数必须加 _Implementation 后缀
-{
-    // C++的默认实现
-    OutDamage = BaseAttack * StrengthMultiplier;
-}
-
-// 调用时用原始函数名，不用加_Implementation
-void AMyCharacter::Attack()
-{
-    float FinalDamage = 0.0f;
-    CalculateDamage(FinalDamage);  // 如果蓝图覆写了，调蓝图版本；否则调C++版本
-    ApplyDamage(FinalDamage);
-}
-```
-
-在蓝图中：可以选择覆写 `CalculateDamage`，写自己的伤害计算公式。如果蓝图没覆写，就用C++的默认公式。
-
-### 三种蓝图函数的对比总结
-
-| 类型                          | C++实现    | 蓝图实现 | 谁说了算                     |
-| ----------------------------- | ---------- | -------- | ---------------------------- |
-| `BlueprintCallable`           | 有         | 无       | C++                          |
-| `BlueprintImplementableEvent` | 无         | 有       | 蓝图                         |
-| `BlueprintNativeEvent`        | 有（默认） | 可选     | 蓝图优先（覆写了就用篮图的） |
-
----
-
-## BlueprintPure — 纯函数（不修改数据）
-
-```cpp
-// BlueprintPure = 蓝图中的"纯函数"（绿色节点）
-// 特征：没有执行引脚（不需要执行流），直接输出返回值
-UFUNCTION(BlueprintPure, Category = "Combat")
-float GetHealthPercent() const;  // const是必须的，因为纯函数不应该修改状态
-
-UFUNCTION(BlueprintPure, Category = "Combat")
-bool IsAlive() const;
-
-UFUNCTION(BlueprintPure, Category = "Combat")
-FVector GetAimDirection() const;
-```
-
-在蓝图中，`BlueprintPure` 函数**没有执行引脚**（白色箭头），只有数据引脚。每次调用时都会重新计算。
-
-> **何时用 BlueprintCallable vs BlueprintPure？**
->
-> - BlueprintPure：纯计算，不改变任何状态。如 `GetHealthPercent()`, `IsAlive()`, `GetSpeed()`
-> - BlueprintCallable：可能有副作用。如 `TakeDamage()`, `Jump()`, `FireWeapon()`
-
----
-
-## Server / Client / NetMulticast — 网络RPC
-
-```cpp
-// RPC = Remote Procedure Call（远程过程调用）
-
-// 客户端调用 → 在服务器上执行
-UFUNCTION(Server, Reliable, WithValidation)
-void ServerFireWeapon(FVector TargetLocation);
-
-// 服务器调用 → 在拥有此Actor的客户端上执行
-UFUNCTION(Client, Reliable)
-void ClientPlayDamageEffect(float Damage);
-
-// 服务器调用 → 在所有客户端上执行（广播）
-UFUNCTION(NetMulticast, Unreliable)
-void MulticastPlayExplosion(FVector Location);
-
-// 实现时要写 _Implementation 和 _Validate
-void AMyCharacter::ServerFireWeapon_Implementation(FVector TargetLocation)
-{
-    // 服务器上的开火逻辑
-}
-
-bool AMyCharacter::ServerFireWeapon_Validate(FVector TargetLocation)
-{
-    // 验证参数是否合法（防作弊）
-    return TargetLocation.Size() < 10000.0f;
-}
-```
-
-详细内容见第12章。这里先知道有这些选项。
-
----
-
-## CallInEditor — 编辑器中点击调用
-
-```cpp
-// 在编辑器中选中Actor → 细节面板 → 出现一个按钮
-UFUNCTION(CallInEditor, Category = "Debug")
-void DebugResetHealth();
-
-void AMyCharacter::DebugResetHealth()
-{
-    Health = MaxHealth;
-    UE_LOG(LogTemp, Warning, TEXT("血量已重置为 %f"), Health);
-}
-```
-
-这在调试时非常有用：改代码后不用运行游戏就能测试函数。
-
----
-
-## Exec — 控制台命令
-
-```cpp
-// 在游戏运行时，按 ~ 打开控制台，输入 MyCommand 就能调用
-UFUNCTION(Exec)
-void MyCommand(float Param1, int32 Param2);
-```
-
----
-
-## 完整实例：一个功能齐全的角色类
-
-```cpp
-UCLASS(Blueprintable)
+// MyCharacter.h（核心片段）
+UCLASS()
 class MYGAME_API AMyCharacter : public ACharacter
 {
-    GENERATED_BODY()
+	GENERATED_BODY()
 
 public:
-    // ----- 蓝图可调用的C++函数 -----
-    UFUNCTION(BlueprintCallable, Category = "Combat")
-    void TakeDamage(float DamageAmount);
+	// 1. 蓝图可调用：修改对象状态
+	UFUNCTION(BlueprintCallable, Category = "Combat")
+	void Heal(float Amount);
 
-    UFUNCTION(BlueprintCallable, Category = "Movement")
-    void Sprint(bool bEnable);
+	// 2. 蓝图纯函数：无执行引脚，切忌放耗时逻辑或修改状态
+	UFUNCTION(BlueprintPure, Category = "Combat")
+	float GetHealthPercent() const;
 
-    // ----- 蓝图纯函数（查询）-----
-    UFUNCTION(BlueprintPure, Category = "Combat")
-    float GetHealthPercent() const;
+	// 3. 纯蓝图实现：C++ 绝不能写函数体，且不需要加 virtual
+	UFUNCTION(BlueprintImplementableEvent, Category = "Combat")
+	void OnHealedVisual(float ActualHealed);
 
-    UFUNCTION(BlueprintPure, Category = "Combat")
-    bool IsAlive() const { return Health > 0.0f; }
-
-    // ----- 蓝图实现事件 -----
-    UFUNCTION(BlueprintImplementableEvent, Category = "Events")
-    void OnDamageReceived(float Damage, FVector HitLocation);
-
-    UFUNCTION(BlueprintImplementableEvent, Category = "Events")
-    void OnDeath();
-
-    // ----- 蓝图可选覆写事件 -----
-    UFUNCTION(BlueprintNativeEvent, Category = "Combat")
-    float CalculateFinalDamage(float RawDamage);
-    // 默认实现在.cpp中写 CalculateFinalDamage_Implementation
-
-    // ----- 编辑器调试 -----
-    UFUNCTION(CallInEditor, Category = "Debug")
-    void DebugKillCharacter();  // 编辑器中一键杀角色
-
-    // ----- 网络RPC -----
-    UFUNCTION(Server, Reliable, WithValidation)
-    void ServerRequestRevive();
-
-private:
-    float Health = 100.0f;
-    float MaxHealth = 100.0f;
+	// 4. C++ 提供默认实现 + 允许蓝图覆写
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Combat")
+	void OnInteract(AActor* InstigatorActor);
+	virtual void OnInteract_Implementation(AActor* InstigatorActor);
 };
 ```
 
+对应 `.cpp` 中实现 `BlueprintNativeEvent` 时，**函数名必须带 `_Implementation` 后缀**（调用方仍直接调用 `OnInteract(...)`，引擎生成的分发桩会自动决定跑蓝图覆写还是 C++ 默认逻辑）：
+
+```cpp
+// MyCharacter.cpp
+void AMyCharacter::OnInteract_Implementation(AActor* InstigatorActor)
+{
+	UE_LOG(LogTemp, Log, TEXT("%s 触发了默认交互逻辑"), *GetNameSafe(InstigatorActor));
+}
+```
+
+> **隐蔽高频坑：绑定动态委托忘了加 `UFUNCTION()`**
+> 在 UE 中给组件绑定碰撞回调（如 `BoxComp->OnComponentBeginOverlap.AddDynamic(this, &AMyActor::HandleOverlap)`）或按钮事件（`Button->OnClicked.AddDynamic(...)`）时，底层依赖反射按函数名查找回调。如果 `HandleOverlap` 漏写了 `UFUNCTION()`，代码往往**能编译通过，但运行期回调完全静默不触发**（只会在 Output Log 留一行不起眼的警告）。记住：**凡是传给 `AddDynamic` 的成员函数，必须贴上 `UFUNCTION()`！**
+
+> **`BlueprintPure` 的隐蔽性能陷阱**：蓝图里的纯函数节点**不会缓存返回值**！如果你把一个 `BlueprintPure` 节点的输出同时连到后面 3 个节点，每次下游节点求值时这个 C++ 函数都会被重新调用一遍（一共跑 3 次）。如果里面藏了射线检测、全图遍历或随机数生成，既掉帧又会出现“同一帧读到 3 个不同随机数”的离谱 Bug。**只要有副作用或开销不小，哪怕只是查询函数也应标 `BlueprintCallable`（或把复杂计算结果缓存起来）。**
+
 ---
 
-## 完成检查清单
+## 2. 蓝图暴露头号踩坑：非 `const` 引用参数会变成输出引脚！
 
-- [ ] 区分 BlueprintCallable / BlueprintImplementableEvent / BlueprintNativeEvent
-- [ ] 知道 BlueprintNativeEvent 的实现函数要加 `_Implementation` 后缀
-- [ ] 理解 BlueprintPure 和 BlueprintCallable 的区别
-- [ ] 知道 CallInEditor 的用途（编辑器调试）
-- [ ] 了解 Server/Client/NetMulticast 的基本概念
+标准 C++ 程序员非常习惯写 `void UpgradeItem(FItemData& Item)` 来按引用原地修改入参。但在 UE 的 `UFUNCTION(BlueprintCallable)` 中，UHT 对参数类型的引脚映射规则非常反直觉：
+
+| C++ 参数签名 | 蓝图节点上的引脚位置与形态 | 用途 |
+| :--- | :--- | :--- |
+| `int32 Amount`（按值） | 左侧普通输入引脚 | 基础标量输入 |
+| `const FString& Name`（`const` 引用） | **左侧普通输入引脚**（C++ 零拷贝） | 字符串、结构体、容器作为只读输入 |
+| `int32& OutResult`（**非 `const` 引用**） | **右侧输出引脚！** | 实现多返回值（如返回 `bool` 同时带出查找到的数据） |
+| `UPARAM(ref) FItemData& TargetItem` | **左侧菱形按引用输入引脚** | 明确希望蓝图把一个变量按引用传进来就地修改 |
+
+看正反代码就彻底明白了：
+
+```cpp
+// ❌ 踩坑：你想让蓝图传一个数组进来原地排序，
+//    结果没加 UPARAM(ref)，Scores 在蓝图节点上直接跑到右边变成了输出引脚，连线都连不进去！
+UFUNCTION(BlueprintCallable, Category = "Math")
+void SortScoresWrong(TArray<int32>& Scores);
+
+// ✅ 正确 1：显式加上 UPARAM(ref)，它才会出现在左侧成为菱形按引用输入引脚
+UFUNCTION(BlueprintCallable, Category = "Math")
+void SortScoresInPlace(UPARAM(ref) TArray<int32>& Scores);
+
+// ✅ 正确 2：利用非 const 引用充当右侧输出引脚，优雅返回“是否成功 + 多个结果”
+UFUNCTION(BlueprintCallable, Category = "Inventory")
+bool TryBuyItem(FName ItemId, int32 Quantity, int32& OutTotalCost, FText& OutFailureReason);
+```
+
+> 养成好习惯：打算当输出引脚的非 `const` 引用参数统一以 **`Out`** 开头命名（如 `OutTotalCost`），一眼就能和普通输入参数区分开。
+
+---
+
+## 3. 提效利器：`CallInEditor` 与 `Exec`
+
+### 3.1 `CallInEditor`：在 Details 面板一键生成调试按钮
+
+给无参（且通常返回 `void`）的函数加上 `CallInEditor`，UE 会在关卡选中该 Actor 后的 Details 面板里直接生成一个可点击按钮——**不需要点击 Play 运行游戏就能当场触发 C++ 代码**，非常适合做关卡辅助工具（如一键对齐网格、随机刷装饰物、预览测试数据）：
+
+```cpp
+UFUNCTION(CallInEditor, Category = "Beacon|Debug")
+void ResetToOrigin();
+```
+
+### 3.2 `Exec`：注册游戏内控制台命令
+
+加上 `Exec` 的函数，可以在游戏运行时按 `` ` ``（波浪键）打开控制台，直接敲函数名加空格分隔参数执行（例如输入 `GrantGold 500`）：
+
+```cpp
+// 例如声明在自定义的 AMyPlayerController 或 UCheatManager 子类中
+UFUNCTION(Exec)
+void GrantGold(int32 Amount);
+```
+
+> **经典踩坑：`Exec` 不是写在任意类里都能生效的！**
+> UE 控制台命令路由只会沿着固定链路派发，常规有效承载类主要包括：**`APlayerController`、`UCheatManager`、`APawn`、`AHUD`、`AGameModeBase`、`UGameInstance`**。如果你把 `UFUNCTION(Exec)` 随便写在一个场景里的普通 `AActor` 上，在控制台敲命令会直接提示 `Command not recognized`。
+> 工程最佳实践是把调试/作弊命令统一放进 `UCheatManager` 子类或 `APlayerController` 中（且 `UCheatManager` 在 Shipping 打包时默认不会启用，天然防外挂泄露）。
+
+---
+
+## 4. 常用 `meta` 元数据打磨蓝图体验
+
+以下元数据能让 C++ 暴露出去的蓝图节点用起来像引擎原生节点一样顺手：
+
+```cpp
+// DisplayName：自定义蓝图节点标题
+// Keywords：增加蓝图右键搜索关键词（搜 "hp"、"recover" 都能找到这个节点）
+// AutoCreateRefTerm：允许蓝图调用方不连 OptionalTags 引脚，引擎自动构造空数组占位
+UFUNCTION(BlueprintCallable, Category = "Combat",
+	meta = (DisplayName = "恢复生命值", Keywords = "hp heal recover", AutoCreateRefTerm = "OptionalTags"))
+float RestoreHealth(float Amount, const TArray<FName>& OptionalTags);
+
+// CompactNodeTitle：类似数学运算符的紧凑小节点显示
+UFUNCTION(BlueprintPure, Category = "Math", meta = (CompactNodeTitle = "%"))
+static float CalculatePercent(float Current, float Max);
+```
+
+> 提醒：如果某个类专门提供纯静态蓝图函数库供全局调用，应继承 **`UBlueprintFunctionLibrary`**，并将函数声明为 `static` + `UFUNCTION(BlueprintCallable / BlueprintPure)`。
+
+---
+
+## 自测检查
+
+确认以下 4 个问题都能准确回答，再进入下一节：
+
+- [ ] 为什么不能在 `BlueprintPure` 函数里执行耗时射线检测或生成随机数？蓝图多次连线时它会发生什么？
+- [ ] 在 `UFUNCTION(BlueprintCallable)` 中，参数 `const FString& A`、`FString& B` 和 `UPARAM(ref) FString& C` 在蓝图节点上分别会变成什么引脚？
+- [ ] `BlueprintImplementableEvent` 和 `BlueprintNativeEvent` 在 C++ 里的实现方式有什么区别？
+- [ ] 你在一个普通路灯 `AActor` 里写了 `UFUNCTION(Exec) void ToggleLight();`，为什么运行游戏后在控制台输入 `ToggleLight` 毫无反应？应该移到哪些类里？

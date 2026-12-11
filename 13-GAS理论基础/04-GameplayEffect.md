@@ -1,857 +1,197 @@
 # 13.4 GameplayEffect (GE)
 
-> **目标**：掌握GE的类型、组成、计算方式和Spec机制。理解GE如何"声明式"地修改属性。
+在 GAS 里，**任何对角色属性或状态的修改，都应该通过 `UGameplayEffect`（简称 GE）来完成**——扣血、回蓝、进入冷却、吃药、加攻击力 Buff、中毒持续掉血、挂眩晕 Debuff，全都是一个个 GE。
+
+最关键的设计思想：**GE 是纯数据驱动的“效果配方”**。在真实工程里，99% 的 GE 只需要在编辑器里建一个继承 `UGameplayEffect` 的蓝图资产填数值和组件，**不要为具体业务去写 `UGameplayEffect` 的 C++ 子类**。需要写 C++ 自定义公式时，使用配套的 MMC 或 ExecCalc（第 14 章详解）。
 
 ---
 
-## GameplayEffect是什么——效果配方
+## 1. 三种持续策略与本质区别（核心中的核心）
 
+创建 GE 后，第一个要配的字段就是 `Duration Policy`。它不仅决定“持续多久”，还直接决定**修改的是属性的 `BaseValue` 还是 `CurrentValue`**——搞混这一点，Buff 消失后数值就会彻底错乱！
+
+| 持续策略 | 持续时间 | 修改哪个值？ | 效果结束后的行为 | 典型用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`Instant`（瞬时）** | 瞬间生效，不留驻 ASC | **永久修改 `BaseValue`**（同时同步更新 `CurrentValue`） | 不可撤销 | 直接扣血、消耗法力、喝血瓶回血、初始化属性 |
+| **`Duration`（限时）** | 固定或动态时长（如 5 秒） | **只修改 `CurrentValue`（Aggregator 聚合层）** | 到期移除后，**自动无损还原** | 攻击力 +20% 持续 10 秒、技能冷却、眩晕 2 秒 |
+| **`Infinite`（无限）** | 永不过期，需手动移除 | **只修改 `CurrentValue`（Aggregator 聚合层）** | 移除句柄后，**自动无损还原** | 装备武器加成、被动光环、站在毒圈内的减速 |
+| **带 `Period > 0` 的 Duration / Infinite** | 按周期重复触发（如每 1 秒） | 每次周期跳字按 `Instant` 规则**永久修改 `BaseValue`** | 周期结束停止跳字，**已扣除/回复的血量保留** | 中毒 DOT、流血、持续回血 HOT |
+
+用一张数据流图看清为什么 Buff 不会互相污染：
+
+```text
+角色基础攻击力 BaseValue = 100
+   ├── 挂上 Duration GE_EquipSword（+20 Additive）
+   ├── 挂上 Duration GE_RageBuff  （×1.5 Multiplicative）
+   └── Aggregator 实时聚合计算 CurrentValue = (100 + 20) × 1.5 = 180
+          │
+          ▼ 10 秒后 GE_RageBuff 到期移除（无论移除顺序如何）
+       Aggregator 重新聚合 CurrentValue = (100 + 20) = 120   ← BaseValue 始终干干净净是 100！
 ```
-┌───────────────────────────────────────────────────────────────────┐
-│                GameplayEffect (GE) = 效果的"配方"                   │
-│                                                                     │
-│  GE 不是直接修改属性的代码                                         │
-│  GE 是描述"我想怎么修改属性"的数据                                  │
-│                                                                     │
-│  类比：                                                             │
-│  ┌──────────────────────┐    ┌──────────────────────────────┐     │
-│  │ 食谱（GE）            │    │ 一份做好的菜（Spec）          │     │
-│  │                      │    │                              │     │
-│  │ "盐少许，糖一勺，     │    │ 按照食谱，用具体的食材       │     │
-│  │  烤30分钟"           │    │ 做出来的一盘菜               │     │
-│  │                      │    │                              │     │
-│  │  模板/配方            │    │  实例/具体                    │     │
-│  └──────────────────────┘    └──────────────────────────────┘     │
-│                                                                     │
-│  GE 定义了"效果的配方"：                                           │
-│  • 修改哪个属性（Health）                                          │
-│  • 怎么修改（减少、增加、乘以系数）                                 │
-│  • 值怎么计算（固定值、基于属性、自定义计算）                       │
-│  • 持续多久（瞬时、持续、无限）                                     │
-│  • 什么条件（标签要求）                                             │
-│  • 怎么叠（可堆叠）                                                 │
-│  • 有什么表现（GameplayCue标签触发特效）                             │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
+
+> ❌ **新手典型踩坑**：给一个 `Instant` GE 配了 `Target Tags`（想给目标挂个“眩晕”标签）。**无效！** `Instant` GE 生效完立刻销毁，绝不会在 ASC 上停留，因此它赋予的 `Target Tags` 根本不会留存。**凡是要给目标挂持续状态标签（冷却、眩晕、沉默），必须用 `Duration` 或 `Infinite`！**
+
+### 周期效果（Periodic GE）的两个关键配置
+
+做“中毒每秒扣 10 血，持续 5 秒”时，把 `Duration Policy` 设为 `Has Duration`（`5.0`），再把 **`Period`** 设为 `1.0`。另外两个配套选项很实用：
+
+- **`Execute Periodic Effect on Application`**：默认 `true`。勾选时，刚挂上毒的 `0.0s` 立刻跳第 1 下伤害，随后第 1、2、3、4、5 秒各跳一次；若希望等满 1 秒才开始掉血，取消勾选即可。
+- **`Periodic Inhibition Policy`**：当 GE 因标签条件（`OngoingTagRequirements`）暂时被抑制时，恢复后是立刻补跳一次还是重新计时。
+
+记住前面表里的规则：只要 `Period > 0`，每次周期跳字都按 **`Instant`** 结算，**直接修改 `BaseValue` 且会触发 `AttributeSet::PostGameplayEffectExecute`**，因此毒效结束后掉过的血不会凭空涨回去。
 
 ---
 
-## GE的四种类型
+## 2. Modifier 运算规则与 Magnitude 来源
 
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                    GE 类型完整对比表                                 │
-│                                                                     │
-├──────────────┬────────────┬────────────┬────────────┬───────────────┤
-│    特性      │  Instant   │  Duration  │  Infinite  │   Periodic    │
-│              │  (瞬时)    │  (持续)    │  (无限)    │   (周期)      │
-├──────────────┼────────────┼────────────┼────────────┼───────────────┤
-│ 持续时间     │ 0 (立即)   │ 指定秒数   │ 永久       │ Duration+周期 │
-│ 需要手动移除 │ ❌ 不需要  │ ❌ 自动    │ ✅ 需要    │ ❌ 自动       │
-│ 修改持续性   │ 永久改变   │ 暂时的     │ 永久(直到  │ 暂时的        │
-│              │ BaseValue  │            │ 被移除)    │               │
-│ 典型场景     │ 伤害/治疗  │ Buff/Debuff│ 装备属性   │ DOT/HOT       │
-│ 有周期       │ ❌         │ ❌         │ ❌         │ ✅            │
-│ GameplayCue  │ ✅ 触发一次│ ✅ 持续    │ ✅ 持续    │ ✅ 每次周期   │
-├──────────────┼────────────┼────────────┼────────────┼───────────────┤
-│                                                                     │
-│  各类型工作方式图示：                                                │
-│                                                                     │
-│  Instant (瞬时)：                                                    │
-│    应用GE ──► 修改属性 ──► GE立即消失                                │
-│    用途：伤害100点 → Health -= 100                                  │
-│    注意：修改的是BaseValue（永久改变）                                │
-│                                                                     │
-│  Duration (持续)：                                                   │
-│    应用GE ──► 修改属性 ──► GE持续10秒 ──► 到期 ──► 属性恢复          │
-│    用途：Buff攻击力+20%（持续10秒）                                    │
-│    注意：修改的是CurrentValue（临时改变）                             │
-│                                                                     │
-│  Infinite (无限)：                                                   │
-│    应用GE ──► 修改属性 ──► GE一直存在 ──► 手动移除才知道前存在         │
-│    用途：装备增加的属性、被动技能                                     │
-│    注意：需要ASC::RemoveActiveGameplayEffect来移除                   │
-│                                                                     │
-│  Periodic (周期)：                                                   │
-│    实际上就是Duration + 周期触发                                     │
-│    Duration=10s, Period=1s                                          │
-│    t=0: 应用GE                                                       │
-│    t=1: Execute Periodic Effect → 造成1次伤害                        │
-│    t=2: Execute Periodic Effect → 造成1次伤害                        │
-│    ...                                                               │
-│    t=10: GE到期，移除                                                │
-│    用途：中毒（每秒扣血5点，持续10秒）                                 │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
+GE 通过 `Modifiers` 数组声明要改哪些属性，每个 Modifier 包含三要素：**目标属性（Attribute）**、**运算方式（Modifier Op）** 和 **数值来源（Modifier Magnitude）**。
 
-### 类型的代码/C++选择方式
+### 聚合运算顺序
+
+当多个 Duration/Infinite GE 同时作用在同一个属性上时，GAS 的 Aggregator 按以下固定公式聚合（和施加先后顺序无关，天然消除顺序误差）：
+
+$$\text{CurrentValue} = \frac{(\text{BaseValue} + \sum \text{Add}) \times \text{Product}(\text{Multiply})}{\text{Product}(\text{Divide})}$$
+
+- 若存在 **`Override`** 类型 Modifier，则直接覆盖最终结果（最后施加的 Override 生效，如“定身时强制移速 = 0”）。
+- 注意 UE 里的 `Multiply` 和 `Divide` 系数：**想实现“攻击力 +20%”的乘法增益，系数填 `1.2`（或使用 Bias），填 `0.2` 会变成乘以 0.2（降为 20%）！**
+
+### 四种 Magnitude（数值）来源
+
+| 来源类型 | 特点 | 适用场景 |
+| :--- | :--- | :--- |
+| **`Scalable Float`** | 固定数值，或关联一张 `UCurveTable` 按 GE Level 查表缩放 | 固定扣 20 蓝、随技能等级成长的冷却时间 |
+| **`Attribute Based`** | 引用施法者或目标的某个属性，按 `Coefficient × (Attr + PreAdd) + PostAdd` 线性换算 | “回复目标最大生命值 15% 的血量” |
+| **`Custom Calculation Class` (MMC)** | 绑定自定义 C++ `UGameplayModMagnitudeCalculation` 类 | 需同时读取多个属性/等级/标签计算单个标量（如动态耗蓝、动态冷却） |
+| **`SetByCaller`** | 在 C++ 生成 Spec 时按 `GameplayTag` 动态塞入数值 | 伤害数值由武器/技能动态传入，避免为每种伤害值建 50 个重复 GE 资产 |
+
+`SetByCaller` 是实战中复用 GE 资产的头号神器：
 
 ```cpp
-// ===== GE类型通常是在蓝图中配置的，但也可以在C++中设置 =====
+// 只需要 1 个通用的 GE_Damage 资产，具体伤害值在代码里按 Tag 注入
+FGameplayEffectContextHandle Context = SourceASC->MakeEffectContext();
+Context.AddSourceObject(this);
 
-UCLASS()
-class UMyDamageGE : public UGameplayEffect
+FGameplayEffectSpecHandle SpecHandle = SourceASC->MakeOutgoingSpec(DamageEffectClass, AbilityLevel, Context);
+if (SpecHandle.IsValid())
 {
-    GENERATED_BODY()
-
-public:
-    UMyDamageGE()
-    {
-        // Duration Policy 决定了GE的类型
-        // EGameplayEffectDurationType:
-
-        // Instant —— 瞬时效果
-        DurationPolicy = EGameplayEffectDurationType::Instant;
-
-        // Duration —— 持续效果
-        // DurationPolicy = EGameplayEffectDurationType::HasDuration;
-        // DurationMagnitude = FScalableFloat(10.0f);  // 持续10秒
-
-        // Infinite —— 无限持续
-        // DurationPolicy = EGameplayEffectDurationType::Infinite;
-
-        // Periodic需要在Duration的基础上，额外设置Period
-        // DurationPolicy = EGameplayEffectDurationType::HasDuration;
-        // DurationMagnitude = FScalableFloat(10.0f);
-        // Period = FScalableFloat(1.0f);  // 每1秒触发一次
-    }
-};
-```
-
----
-
-## GE的详细组成
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                GameplayEffect 完整结构                                │
-│                                                                     │
-│  UGameplayEffect                                                   │
-│  ├── Duration Policy (持续时间策略)                                  │
-│  │   ├── Instant / HasDuration / Infinite                          │
-│  │   ├── DurationMagnitude (如果HasDuration: 持续多久)               │
-│  │   └── Period (如果周期: 间隔多久)                                 │
-│  │                                                                  │
-│  ├── Modifiers (修改器数组) ⭐ 核心                                  │
-│  │   └── 每个Modifier:                                              │
-│  │       ├── Attribute (要修改的属性)                                │
-│  │       ├── ModifierOp (操作类型: Add/Multiply/Override/Divide)    │
-│  │       ├── Magnitude (修改值大小)                                  │
-│  │       │   ├── Scalable Float (固定值)                            │
-│  │       │   ├── Attribute Based (基于属性)                         │
-│  │       │   ├── Custom Calculation Class (自定义计算MMC)           │
-│  │       │   └── Set By Caller (调用时设置)                         │
-│  │       ├── SourceTags (来源标签要求)                               │
-│  │       └── TargetTags (目标标签要求)                               │
-│  │                                                                  │
-│  ├── Application Tag Requirements (应用条件)                         │
-│  │   ├── RequireTags (目标必须有这些标签)                            │
-│  │   └── IgnoreTags (目标不能有这些标签)                             │
-│  │                                                                  │
-│  ├── Ongoing Tag Requirements (持续条件)                              │
-│  │   ├── RequireTags (持续期间目标必须有这些标签)                     │
-│  │   └── Remove Tags When Inactive (无这些标签时移除)                 │
-│  │                                                                  │
-│  ├── Remove Gameplay Effects with Tags (移除效果)                    │
-│  │   └── 应用此GE时，移除目标身上哪些标签的效果                        │
-│  │                                                                  │
-│  ├── Stacking (堆叠规则)                                            │
-│  │   ├── StackLimitCount (最大叠层数)                               │
-│  │   ├── StackDurationRefreshPolicy (叠层时是否刷新持续时间)          │
-│  │   └── StackPeriodResetPolicy (叠层时是否重置周期)                 │
-│  │                                                                  │
-│  ├── GameplayCues (表现反馈)                                         │
-│  │   └── GameplayCueTags (触发哪些GameplayCue)                      │
-│  │                                                                  │
-│  └── Granted Abilities (授予技能)                                    │
-│      └── 应用GE时自动授予目标哪些GA                                   │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Modifiers —— GE的心脏
-
-Modifier是GE中真正"修改属性"的部分。一个GE可以有多个Modifier。
-
-### 四种Modifier操作
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                  ModifierOp 四种操作                                 │
-│                                                                     │
-│  假设属性 Health 当前值 = 100                                       │
-│                                                                     │
-│  ① Add (加法)                                                        │
-│     公式: Health = Health + Magnitude                               │
-│     示例: Magnitude = 20 → Health = 120 (治疗20点)                   │
-│     用途: 固定值治疗、固定值伤害、固定值消耗                         │
-│                                                                     │
-│  ② Multiply (乘法)                                                  │
-│     公式: Health = Health * Magnitude                               │
-│     示例: Magnitude = 1.2 → Health = 120 (增加20%)                   │
-│     示例: Magnitude = 0.5 → Health = 50 (减少50%)                    │
-│     用途: 百分比Buff/Debuff（"增加20%攻击力"）                      │
-│                                                                     │
-│  ③ Override (覆盖)                                                  │
-│     公式: Health = Magnitude                                        │
-│     示例: Magnitude = 1 → Health = 1 (锁血)                         │
-│     用途: 设置固定值（"无敌状态下生命值强制为1"）                    │
-│     ⚠️ 谨慎使用！会忽略所有其他加成                                   │
-│                                                                     │
-│  ④ Divide (除法)                                                    │
-│     公式: Health = Health / Magnitude                               │
-│     示例: Magnitude = 2 → Health = 50 (降低到原来的1/2)             │
-│     用途: 稀有场景（少用）                                          │
-│                                                                     │
-│  ⚠️ 重要：多个Modifier的执行顺序                                      │
-│  对于同一个属性的Modifier，按GE的应用顺序依次计算                    │
-│  同一个GE内的多个Modifier按数组顺序依次计算                          │
-│                                                                     │
-│  计算顺序示例：                                                      │
-│  BaseValue = 100                                                    │
-│  GE1 Modifier1: Add 50          → 150                              │
-│  GE2 Modifier1: Multiply 1.2    → 180                              │
-│  GE3 Modifier1: Override 10     → 10 (覆盖！前面的结果被丢弃！)    │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-### Magnitude的四种计算方式
-
-```
-┌───────────────────────────────────────────────────────────────────────┐
-│            Modifier Magnitude (修改量) 的计算方式                        │
-│                                                                         │
-├───────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  方式1: Scalable Float (可缩放的浮点数)                                  │
-│  ┌─────────────────────────────────────────────────────────────────┐  │
-│  │  一个简单的数值（可以配等级曲线）                                  │  │
-│  │                                                                   │  │
-│  │  float Value = 50.0f;  // 基础值                                  │  │
-│  │  // 可以通过CurveTable按等级缩放                                   │  │
-│  │  // 如：1级=50, 2级=55, 3级=60                                   │  │
-│  │                                                                   │  │
-│  │  ✅ 最简单，适合不需要计算的固定值                                  │  │
-│  │  ✅ 可配曲线表做等级增长                                           │  │
-│  │  ❌ 不能根据角色状态动态计算                                        │  │
-│  └─────────────────────────────────────────────────────────────────┘  │
-│                                                                         │
-│  方式2: Attribute Based (基于属性计算)                                   │
-│  ┌─────────────────────────────────────────────────────────────────┐  │
-│  │  从来源或目标的属性值派生                                           │  │
-│  │                                                                   │  │
-│  │  计算: (SourceAttr * Coefficient + PreAdd) * PostMultiply         │  │
-│  │                                                                   │  │
-│  │  示例1: 伤害 = 攻击力 * 1.5 + 0                                    │  │
-│  │    SourceAttribute  = AttackPower                                 │  │
-│  │    Coefficient      = 1.5                                        │  │
-│  │    → 如果攻击力=100，则伤害=150                                    │  │
-│  │                                                                   │  │
-│  │  示例2: 治疗 = 施法者法力上限 * 0.3                                │  │
-│  │    SourceAttribute  = MaxMana                                    │  │
-│  │    Coefficient      = 0.3                                        │  │
-│  │    → 如果法力上限=200，则治疗量=60                                 │  │
-│  │                                                                   │  │
-│  │  ✅ 适合"攻击力决定伤害"这种动态计算                                │  │
-│  │  ✅ 策划可以调整系数                                               │  │
-│  │  ❌ 复杂的非线性计算需要MMC                                         │  │
-│  └─────────────────────────────────────────────────────────────────┘  │
-│                                                                         │
-│  方式3: Custom Calculation Class (MMC)                                   │
-│  ┌─────────────────────────────────────────────────────────────────┐  │
-│  │  自定义C++类，实现任意复杂的计算逻辑                                │  │
-│  │                                                                   │  │
-│  │  class UMMC_FireballDamage : public UGameplayModMagnitudeCalculation│
-│  │  {                                                                │  │
-│  │      // 可以捕获任意数量的属性值                                    │  │
-│  │      // 可以实现任意复杂的计算公式                                  │  │
-│  │      // 如：伤害 = (攻击力 * 1.5 - 防御力 * 0.5) * 暴击系数        │  │
-│  │      //       * 元素克制系数 * 距离衰减系数                        │  │
-│  │  };                                                               │  │
-│  │                                                                   │  │
-│  │  ✅ 最灵活，可以实现任意复杂计算                                    │  │
-│  │  ✅ 可重用（同一个MMC可以被多个GE使用）                             │  │
-│  │  ⚠️ 需要写C++代码                                                  │  │
-│  └─────────────────────────────────────────────────────────────────┘  │
-│                                                                         │
-│  方式4: Set By Caller (调用者设置)                                       │
-│  ┌─────────────────────────────────────────────────────────────────┐  │
-│  │  运行时由代码动态设置值                                             │  │
-│  │                                                                   │  │
-│  │  // 创建Spec时设置：                                               │  │
-│  │  SpecHandle.Data->SetSetByCallerMagnitude(                        │  │
-│  │      FGameplayTag::RequestGameplayTag(FName("Data.Damage")),     │  │
-│  │      45.0f  // 动态伤害值                                         │  │
-│  │  );                                                               │  │
-│  │                                                                   │  │
-│  │  ✅ 适合运行时决定的数值（如随机伤害范围）                          │  │
-│  │  ✅ 配合AttributeBased可以实现"攻击力 * 随机系数"                   │  │
-│  └─────────────────────────────────────────────────────────────────┘  │
-│                                                                         │
-└───────────────────────────────────────────────────────────────────────┘
-```
-
-### MMC示例 —— 自定义计算类
-
-```cpp
-// ===== MMC_DamageCalculation.h =====
-#pragma once
-
-#include "CoreMinimal.h"
-#include "GameplayModMagnitudeCalculation.h"
-#include "MMC_DamageCalculation.generated.h"
-
-/**
- * 伤害计算 MMC
- *
- * 公式: 伤害 = (攻击力 * 技能系数 - 目标防御力 * 0.5) * 暴击系数 * 元素克制系数
- *
- * 捕获的属性:
- * - 来源的攻击力 (AttackPower)
- * - 目标的防御力 (Defense)
- * - 来源的暴击率 (CriticalChance)
- * - 来源的暴击伤害 (CriticalDamage)
- */
-UCLASS()
-class MYGAME_API UMMC_DamageCalculation : public UGameplayModMagnitudeCalculation
-{
-    GENERATED_BODY()
-
-public:
-    UMMC_DamageCalculation();
-
-    // ===== 核心计算函数 =====
-    virtual float CalculateBaseMagnitude_Implementation(
-        const FGameplayEffectSpec& Spec  // GE的实例
-    ) const override;
-
-private:
-    // 捕获的属性定义 —— 声明这个MMC需要哪些属性值
-    FGameplayEffectAttributeCaptureDefinition AttackPowerDef;
-    FGameplayEffectAttributeCaptureDefinition DefenseDef;
-    FGameplayEffectAttributeCaptureDefinition CriticalChanceDef;
-    FGameplayEffectAttributeCaptureDefinition CriticalDamageDef;
-};
-```
-
-```cpp
-// ===== MMC_DamageCalculation.cpp =====
-#include "MMC_DamageCalculation.h"
-#include "MyAttributeSet.h"  // 你的属性集
-
-UMMC_DamageCalculation::UMMC_DamageCalculation()
-{
-    // 定义需要从来源捕获的属性
-    AttackPowerDef.AttributeToCapture = UMyAttributeSet::GetAttackPowerAttribute();
-    AttackPowerDef.AttributeSource = EGameplayEffectAttributeCaptureSource::Source;  // 来源（施法者）
-    AttackPowerDef.bSnapshot = false;  // 不拍快照，实时获取
-
-    CriticalChanceDef.AttributeToCapture = UMyAttributeSet::GetCriticalChanceAttribute();
-    CriticalChanceDef.AttributeSource = EGameplayEffectAttributeCaptureSource::Source;
-    CriticalChanceDef.bSnapshot = false;
-
-    CriticalDamageDef.AttributeToCapture = UMyAttributeSet::GetCriticalDamageAttribute();
-    CriticalDamageDef.AttributeSource = EGameplayEffectAttributeCaptureSource::Source;
-    CriticalDamageDef.bSnapshot = false;
-
-    // 定义需要从目标捕获的属性
-    DefenseDef.AttributeToCapture = UMyAttributeSet::GetDefenseAttribute();
-    DefenseDef.AttributeSource = EGameplayEffectAttributeCaptureSource::Target;  // 目标
-    DefenseDef.bSnapshot = false;
-
-    // 将捕获定义注册到数组
-    RelevantAttributesToCapture.Add(AttackPowerDef);
-    RelevantAttributesToCapture.Add(DefenseDef);
-    RelevantAttributesToCapture.Add(CriticalChanceDef);
-    RelevantAttributesToCapture.Add(CriticalDamageDef);
-}
-
-float UMMC_DamageCalculation::CalculateBaseMagnitude_Implementation(
-    const FGameplayEffectSpec& Spec) const
-{
-    // ===== 步骤1：获取捕获的属性值 =====
-
-    // 尝试获取来源的攻击力
-    float AttackPower = 0.0f;
-    GetCapturedAttributeMagnitude(
-        AttackPowerDef,     // 要获取的属性
-        Spec,               // GE Spec
-        FAggregatorEvaluateParameters(),  // 评估参数
-        AttackPower         // 输出：属性值
-    );
-
-    // 获取目标的防御力
-    float Defense = 0.0f;
-    GetCapturedAttributeMagnitude(DefenseDef, Spec,
-        FAggregatorEvaluateParameters(), Defense);
-
-    // 获取暴击率和暴击伤害
-    float CriticalChance = 0.0f;
-    GetCapturedAttributeMagnitude(CriticalChanceDef, Spec,
-        FAggregatorEvaluateParameters(), CriticalChance);
-
-    float CriticalDamage = 1.5f;  // 默认暴击伤害150%
-    GetCapturedAttributeMagnitude(CriticalDamageDef, Spec,
-        FAggregatorEvaluateParameters(), CriticalDamage);
-
-    // ===== 步骤2：获取SetByCaller值（技能系数）=====
-    // 这个值在创建Spec时由技能代码设置
-    float SkillCoefficient = Spec.GetSetByCallerMagnitude(
-        FGameplayTag::RequestGameplayTag(FName("Data.SkillCoeff")),
-        false,  // 如果没有设置，不警告
-        1.0f    // 默认值
-    );
-
-    // ===== 步骤3：执行计算公式 =====
-
-    // 基础伤害 = 攻击力 * 技能系数 - 防御力 * 0.5
-    float BaseDamage = (AttackPower * SkillCoefficient) - (Defense * 0.5f);
-
-    // 伤害不能为负数
-    BaseDamage = FMath::Max(BaseDamage, 1.0f);  // 至少造成1点伤害
-
-    // 判定暴击
-    bool bIsCritical = (FMath::FRand() < CriticalChance);  // 随机判定
-    if (bIsCritical)
-    {
-        BaseDamage *= CriticalDamage;  // 乘以暴击伤害倍率
-    }
-
-    // ===== 步骤4：输出日志（调试用）=====
-    UE_LOG(LogTemp, Log,
-        TEXT("MMC Damage Calc: Atk=%.1f Def=%.1f Coeff=%.2f Crit=%s → Damage=%.1f"),
-        AttackPower, Defense, SkillCoefficient,
-        bIsCritical ? TEXT("YES") : TEXT("NO"),
-        BaseDamage
-    );
-
-    return BaseDamage;
+    // 将伤害数值绑定到 TAG_Data_Damage 标签上；GE 内部的 Modifier 或 ExecCalc 再按同一标签取出
+    SpecHandle.Data->SetSetByCallerMagnitude(TAG_Data_Damage, BaseDamage);
+    SourceASC->ApplyGameplayEffectSpecToTarget(*SpecHandle.Data.Get(), TargetASC);
 }
 ```
 
 ---
 
-## GE的应用条件 —— Application Tag Requirements
+## 3. 运行时三件套：`Context`、`Spec` 与 `ActiveHandle`
 
-```
-┌───────────────────────────────────────────────────────────────────┐
-│            Application Tag Requirements —— 谁能受此效果             │
-│                                                                     │
-│  应用一个GE到目标时，GAS先检查：                                    │
-│  ☑ 目标有必需的标签吗？(RequireTags)                                │
-│  ☑ 目标没有忽略的标签吗？(IgnoreTags)                               │
-│                                                                     │
-│  只有两个条件都满足，GE才能生效                                      │
-│                                                                     │
-│  使用场景：                                                          │
-│                                                                     │
-│  场景1：对"亡灵"类型敌人造成额外伤害                                 │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  RequireTags: Enemy.Type.Undead                     │          │
-│  │  只有目标是"亡灵"时，这个GE才生效                    │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  场景2：无敌状态下不受伤害                                          │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  IgnoreTags: State.Combat.Invincible                │          │
-│  │  目标有无敌标签时，这个伤害GE不生效                  │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  场景3：只能对玩家释放的技能                                        │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  RequireTags: Type.Player                           │          │
-│  │  IgnoreTags: State.Dead                             │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  注意：RequireTags和IgnoreTags是"与"逻辑                            │
-│  目标必须有所有RequireTags 且 没有任何IgnoreTags                     │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
+在 C++ 里施加和管理 GE 时，会频繁见到三个结构体句柄。搞清它们的分工，写代码就不会晕：
+
+```text
+UGameplayEffect（蓝图资产 / CDO，静态配方，绝不修改它本身）
+        │  搭配 FGameplayEffectContextHandle（记录“谁施法、用什么武器、命中点在哪”）
+        ▼  ASC->MakeOutgoingSpec(GEClass, Level, Context)
+FGameplayEffectSpecHandle（本次施加的实例化账单：含等级、快照属性、SetByCaller 数值）
+        │  ASC->ApplyGameplayEffectSpecToTarget(*SpecHandle.Data.Get(), TargetASC)
+        ▼
+FActiveGameplayEffectHandle（仅 Duration/Infinite 有效：留驻目标 ASC 上的票据，用于提前移除）
 ```
 
----
-
-## 持续效果条件 —— Ongoing Tag Requirements
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│        Ongoing Tag Requirements —— 持续期间的标签条件               │
-│                                                                     │
-│  仅在 Duration/Infinite 类型的 GE 上有效                            │
-│                                                                     │
-│  作用机制：                                                          │
-│  每个周期（或每帧）、GAS检查：                                       │
-│  ☑ 持续条件还满足吗？                                               │
-│  ├─ 满足 → 继续 (GE保持激活)                                        │
-│  └─ 不满足 → 暂停或移除GE                                           │
-│                                                                     │
-│  使用场景：                                                          │
-│                                                                     │
-│  场景：只有在战斗状态才会持续的Buff                                  │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  RequireTags: State.Combat.InCombat                 │          │
-│  │  → Buff只在战斗中有效，脱战后自动移除                │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  场景：只能在暗处使用的隐身                                         │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  RequireTags: Environment.Dark                      │          │
-│  │  → 走到亮处后隐身自动消失                            │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 堆叠规则 (Stacking)
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                    GE 堆叠规则详解                                   │
-│                                                                     │
-│  场景：角色被两次施放同一个"攻击力提升"Buff                           │
-│                                                                     │
-│  什么样的行为才合理？需要根据设计决定：                               │
-│                                                                     │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  选项1：不堆叠 (StackLimitCount = 1)                                │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  同一来源的同一个GE只能存在一个实例                   │          │
-│  │  第二次施放时：刷新持续时间（而不是叠加两层）          │          │
-│  │                                                       │          │
-│  │  第一次: 攻击力+20% (持续10s)                         │          │
-│  │  第二次(第3s): 攻击力+20% (持续时间重置为10s)         │          │
-│  │  → 效果不叠加，但持续时间刷新                          │          │
-│  │                                                       │          │
-│  │  适合：同名Buff不叠加的游戏                            │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  选项2：按层数堆叠 (StackLimitCount = 3)                            │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  同一GE最多堆叠N层                                    │          │
-│  │                                                       │          │
-│  │  第一次: 攻击力+20% (层数1)                            │          │
-│  │  第二次: 攻击力+40% (层数2)                            │          │
-│  │  第三次: 攻击力+60% (层数3)                            │          │
-│  │  第四次: 不生效（已达上限）                             │          │
-│  │                                                       │          │
-│  │  适合：可叠加的Buff/Debuff                             │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  选项3：无限制堆叠                                                   │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  StackLimitCount = 0 表示无上限                       │          │
-│  │  每次施放都是独立的一层                                │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  堆叠类型（StackingType）：                                         │
-│                                                                     │
-│  AggregateByTarget (按目标聚合) —— 默认                             │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  不管是谁施放的，只要同一个GE应用在同一个目标上       │          │
-│  │  就计入堆叠                                            │          │
-│  │                                                       │          │
-│  │  玩家A造成 中毒(3层)  +  玩家B造成 中毒(2层)           │          │
-│  │  = 目标身上中毒总层数: 5层                            │          │
-│  │                                                       │          │
-│  │  适合：中毒、流血等通用Debuff                          │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  AggregateBySource (按来源聚合)                                     │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  每个来源独立计数                                      │          │
-│  │                                                       │          │
-│  │  玩家A造成 中毒(3层/3上限) → 满了，A不能再叠           │          │
-│  │  玩家B造成 中毒(2层/3上限) → B还可以再叠1层            │          │
-│  │                                                       │          │
-│  │  目标总层数 = 5，但来自A=3, 来自B=2                   │          │
-│  │                                                       │          │
-│  │  适合：按来源独立限制的场景（防止一个人无限叠）          │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## GameplayEffectSpec —— 效果实例
-
-GE是模板，Spec是实例。这是"食谱"和"做好的菜"的区别。
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│            GE (模板) vs Spec (实例)                                  │
-│                                                                     │
-│  UGameplayEffect (CDO/资产)      FGameplayEffectSpec               │
-│  ┌─────────────────────┐        ┌─────────────────────────┐      │
-│  │ 静态的"配方"         │        │ 动态的"实例"             │      │
-│  │                     │        │                         │      │
-│  │ 伤害 = 基于攻击力    │  ──▶  │ 伤害 = 攻击力150 * 1.5  │      │
-│  │                     │        │       = 225 (已计算)    │      │
-│  │ 持续 = 10秒          │        │ 持续 = 10秒 (还剩7.3s) │      │
-│  │                     │        │                         │      │
-│  │ 所有参数是模板       │        │ 所有参数是具体值          │      │
-│  └─────────────────────┘        │ 包含Instigator/Level等  │      │
-│                                 └─────────────────────────┘      │
-│                                                                     │
-│  创建Spec的流程：                                                    │
-│                                                                     │
-│  1. MakeOutgoingSpec(GE类, Level, Context)                          │
-│       └→ 基于GE模板创建Spec，填充Context(Instigator等)               │
-│                                                                     │
-│  2. 可选：设置SetByCaller Magnitude                                 │
-│       └→ Spec.Data->SetSetByCallerMagnitude(Tag, Value)            │
-│                                                                     │
-│  3. 可选：设置DynamicAssetTags（动态添加标签的GE）                     │
-│       └→ Spec.Data->DynamicAssetTags.AddTag(Tag)                    │
-│                                                                     │
-│  4. 应用Spec                                                        │
-│       └→ ASC->ApplyGameplayEffectSpecToSelf(Spec)                  │
-│       └→ ASC->ApplyGameplayEffectSpecToTarget(Spec, TargetASC)    │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-### Spec的完整代码示例
+以“进入毒圈/穿上装备挂 `Infinite` GE，离开/脱装备时精准移除”为例：
 
 ```cpp
-// ===== 创建并应用带动态参数的GE Spec =====
+// 施加 Infinite GE 并保存返回的句柄（例如挂在装备对象或光环触发器上）
+FActiveGameplayEffectHandle ActiveEquipHandle;
 
-void ApplyDamage(
-    UAbilitySystemComponent* SourceASC,     // 施法者的ASC
-    UAbilitySystemComponent* TargetASC,     // 目标的ASC
-    TSubclassOf<UGameplayEffect> DamageGE,  // 伤害GE模板
-    float SkillCoefficient,                  // 技能系数（动态）
-    float BonusDamage                        // 额外伤害（如连击加成）
-)
+void ApplyEquipmentBuff(UAbilitySystemComponent* TargetASC, TSubclassOf<UGameplayEffect> BuffClass, UObject* SourceWeapon)
 {
-    if (!SourceASC || !TargetASC || !DamageGE)
+    if (!IsValid(TargetASC) || !BuffClass)
     {
         return;
     }
 
-    // ===== 步骤1：创建EffectContext（上下文）=====
-    // EffectContext 包含了：
-    // - Instigator (谁造成这个效果)
-    // - EffectCauser (用哪个Actor造成效果)
-    // - HitResult (如果是从碰撞触发的)
-    // - Origin (效果来源位置)
-    FGameplayEffectContextHandle EffectContext = SourceASC->MakeEffectContext();
+    FGameplayEffectContextHandle Context = TargetASC->MakeEffectContext();
+    Context.AddSourceObject(SourceWeapon);
 
-    // 可以添加额外信息到上下文
-    // EffectContext.AddHitResult(HitResult);     // 如果从碰撞来
-    // EffectContext.AddOrigin(ProjectileLocation); // 伤害来源位置
-
-    // ===== 步骤2：创建Spec =====
-    // Spec = GE模板 + 动态参数
-    FGameplayEffectSpecHandle SpecHandle = SourceASC->MakeOutgoingSpec(
-        DamageGE,         // 基础GE模板
-        1,                // 技能等级（影响Scalable Float的曲线取值）
-        EffectContext     // 上下文
-    );
-
-    if (!SpecHandle.IsValid())
+    const FGameplayEffectSpecHandle SpecHandle = TargetASC->MakeOutgoingSpec(BuffClass, /*Level=*/1.0f, Context);
+    if (SpecHandle.IsValid())
     {
-        UE_LOG(LogTemp, Error, TEXT("Failed to create Damage Spec!"));
-        return;
+        ActiveEquipHandle = TargetASC->ApplyGameplayEffectSpecToSelf(*SpecHandle.Data.Get());
     }
-
-    // ===== 步骤3：设置SetByCaller值 =====
-    // 这些值会被GE的Modifier中的SetByCaller Magnitude读取
-
-    // 设置技能系数（会在MMC中读到）
-    SpecHandle.Data->SetSetByCallerMagnitude(
-        FGameplayTag::RequestGameplayTag(FName("Data.SkillCoeff")),
-        SkillCoefficient
-    );
-
-    // 设置额外伤害加成
-    SpecHandle.Data->SetSetByCallerMagnitude(
-        FGameplayTag::RequestGameplayTag(FName("Data.BonusDamage")),
-        BonusDamage
-    );
-
-    // ===== 步骤4：设置动态标签（可选）=====
-    // 可以给这个Spec动态添加标签
-    // 这些标签会被包含在Spec中，但不影响GE模板本身
-
-    // 标记这个伤害是暴击
-    // SpecHandle.Data->DynamicAssetTags.AddTag(
-    //     FGameplayTag::RequestGameplayTag(FName("Damage.Critical"))
-    // );
-
-    // ===== 步骤5：应用Spec到目标 =====
-    // ApplyGameplayEffectSpecToTarget 会：
-    // 1. 检查 Application Tag Requirements
-    // 2. 计算所有Modifier（包括调用MMC）
-    // 3. 修改目标属性
-    // 4. 触发GameplayCue
-    // 5. 触发PostGameplayEffectExecute回调
-    SourceASC->ApplyGameplayEffectSpecToTarget(
-        *SpecHandle.Data.Get(),  // 解引用FGameplayEffectSpecHandle得到Spec
-        TargetASC                // 目标的ASC
-    );
-
-    // 打印日志
-    UE_LOG(LogTemp, Log, TEXT("Applied damage: SkillCoeff=%.2f Bonus=%.1f"),
-        SkillCoefficient, BonusDamage);
 }
-```
 
----
-
-## ✅ 正确做法 vs ❌ 错误做法
-
-```cpp
-// ===== GE使用的正确和错误方式 =====
-
-// ✅ 正确：通过GE修改属性
-void ApplyDamage(AActor* Target, float Damage)
+// 脱下装备时按句柄精确移除，Aggregator 自动还原角色原始属性
+void RemoveEquipmentBuff(UAbilitySystemComponent* TargetASC)
 {
-    UAbilitySystemComponent* TargetASC = GetASC(Target);
-    if (!TargetASC) return;
-
-    FGameplayEffectSpecHandle Spec = MakeDamageSpec(Damage);
-    SourceASC->ApplyGameplayEffectSpecToTarget(*Spec.Data.Get(), TargetASC);
+    if (IsValid(TargetASC) && ActiveEquipHandle.IsValid())
+    {
+        // 第二个参数 StacksToRemove = -1 表示移除全部层数；传 1 则只移除 1 层
+        TargetASC->RemoveActiveGameplayEffect(ActiveEquipHandle, /*StacksToRemove=*/-1);
+        ActiveEquipHandle.Invalidate();
+    }
 }
-
-// ❌ 错误：直接修改属性
-void ApplyDamage_Wrong(AActor* Target, float Damage)
-{
-    // 直接修改AttributeSet的属性
-    // 问题1: 绕过了GAS的标签检查
-    // 问题2: 不会触发PostGameplayEffectExecute
-    // 问题3: 不会触发GameplayCue
-    // 问题4: 网络同步出问题
-    // 问题5: 其他系统不知道属性被改了
-    UMyAttributeSet* AS = GetAttributeSet(Target);
-    if (AS) AS->SetHealth(AS->GetHealth() - Damage);
-}
-
-// ✅ 正确：使用AttributeBased计算伤害
-// 在GE蓝图中配置：
-// Modifier: Health (Target)
-// Operator: Add
-// Magnitude: Attribute Based
-//   - Attribute: AttackPower (Source)
-//   - Coefficient: -1.5
-//   - 结果 = 攻击力 * -1.5 = 减少生命值
-
-// ❌ 错误：把复杂的伤害公式写在技能Actor的代码里
-void AFireball::OnHit(AActor* Target)
-{
-    // 所有计算都写在代码里，策划无法调整
-    float Atk = GetOwnerAttack();
-    float Def = Target->GetDefense();
-    float Crit = Random() < 0.3 ? 2.0 : 1.0;
-    float Damage = (Atk * 1.5 - Def * 0.5) * Crit;
-    Target->TakeDamage(Damage);
-}
-
-// ✅ 正确：使用MMC封装伤害公式
-// 伤害公式放在MMC_DamageCalculation中
-// 策划可以调整系数（通过曲线表或SetByCaller）
-// 多个技能可以复用同一个MMC
 ```
 
 ---
 
-## GE的快照(Snapshot)机制
+## 4. Stacking（堆叠系统）
 
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                GE Snapshot —— "快照" vs "实时"                       │
-│                                                                     │
-│  当Modifier使用Attribute Based计算时：                              │
-│                                                                     │
-│  bSnapshot = true (快照模式)                                         │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  在GE应用时，获取属性的值并锁定                        │          │
-│  │  即使后续来源的属性变化，伤害值不变                     │          │
-│  │                                                       │          │
-│  │  示例：火球发射时 AttackPower = 100                   │          │
-│  │        飞行0.5秒后命中目标                            │          │
-│  │        飞行期间来源攻击力提升了 → 但伤害还是基于100计算  │          │
-│  │                                                       │          │
-│  │  适合：投射物技能（伤害在发射时就决定了）              │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  bSnapshot = false (实时模式，默认)                                  │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  在GE实际执行计算时，获取属性的当前值                  │          │
-│  │                                                       │          │
-│  │  示例：持续伤害区域（毒雾）                             │          │
-│  │        每周期伤害基于施展者当前的攻击力计算             │          │
-│  │        如果施展者攻击力变化，伤害也跟着变              │          │
-│  │                                                       │          │
-│  │  适合：DOT、光环等持续效果                            │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
+当同一个 GE 被重复施加到同一目标时（比如多次触发“流血”或刷新“护盾”），在 GE 的 **`Stacking`** 分组中配置：
+
+- **Stacking Type（堆叠归属）**：
+  - `None`：不堆叠，每次施加都是互相独立的实例（各自计时、各自生效）。
+  - `Aggregate by Target`：按**受击目标**合并层数——不管 3 个不同队友谁给 Boss 上了“破甲”，Boss 身上总共最多叠 `Stack Limit Count` 层。
+  - `Aggregate by Source`：按**施法者**分开计算——A 玩家和 B 玩家各自给 Boss 叠独立的 5 层流血。
+- **Stack Duration Refresh Policy**：新叠一层时是否刷新持续时间（`Refresh on Successful Application` / `Never Refresh`）。
+- **Stack Expiration Policy**：时间到期后是一次性清空所有层数（`Clear Entire Stack`），还是只掉 1 层并重新计时（`Remove Single Stack and Refresh Duration`）。
 
 ---
 
-## GE授予技能 (Granted Abilities)
+## 5. ⚠️ UE 5.3 / 5.4 / 5.5+ 重大变更：`GameplayEffectComponents`
 
-GE不仅能修改属性，还能授予技能：
+如果你在看网上早年的 GAS 教程，会频繁看到这样的操作指引：
+> “打开 GE 蓝图，找到 `Tags` 分组，把冷却标签填到 `Inheritable Owned Tags Container` 里……”
 
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                Granted Abilities —— GE授予技能                       │
-│                                                                     │
-│  GE配置中可以添加"授予的技能"列表                                   │
-│  当GE应用到目标时，自动将指定的GA授予目标                            │
-│  当GE移除时，自动回收这些GA                                         │
-│                                                                     │
-│  使用场景：                                                          │
-│                                                                     │
-│  场景1：装备系统                                                     │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  装备"火焰之剑"时应用一个Infinite GE                  │          │
-│  │  这个GE不仅增加攻击力，还授予"火焰斩"技能            │          │
-│  │  卸下装备时GE被移除，技能也自动移除                   │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  场景2：状态变化                                                     │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  角色进入"狂暴"状态（GE持续15秒）                     │          │
-│  │  这个GE授予特殊攻击技能（仅在狂暴期间可用）           │          │
-│  │  15秒后GE到期，特殊技能自动移除                       │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-│  场景3：被动技能                                                     │
-│  ┌─────────────────────────────────────────────────────┐          │
-│  │  天赋系统的被动技能用Infinite GE实现                  │          │
-│  │  每个天赋是一个GE，授予相应的能力                     │          │
-│  │  洗点时移除GE即可                                     │          │
-│  └─────────────────────────────────────────────────────┘          │
-│                                                                     │
-└───────────────────────────────────────────────────────────────────┘
-```
+**在 UE 5.4 / 5.5+ 里打开 GE 编辑器，你根本找不到这个字段！**
+
+从 UE 5.3 起，Epic 对 `UGameplayEffect` 做了彻底的组件化重构——把原本臃肿堆砌在 GE 基类里的各种标签、条件、免疫、驱散字段全部拆成了可插拔的 **`GameplayEffectComponents`**。
+
+### 新旧配置对照表（UE 5.4/5.5+ 编辑器实际路径）
+
+在 GE 蓝图的 **Details** 面板找到 **`Components`** 数组，点击 `+` 号按需添加对应组件：
+
+| 你想实现的效果 | 旧版字段（UE 5.2 及以前，已弃用） | UE 5.4 / 5.5+ 正确添加的 Component |
+| :--- | :--- | :--- |
+| 给 GE 自身打标签（识别 GE 类型） | `InheritableGameplayEffectTags` | **`Asset Tags`**（`UAssetTagsGameplayEffectComponent`） |
+| **GE 生效期间给目标挂状态/冷却标签** | `InheritableOwnedTagsContainer` | **`Target Tags`**（`UTargetTagsGameplayEffectComponent`） |
+| 限制 GE 的施加/持续/移除标签条件 | `Application/Ongoing/Removal TagRequirements` | **`Target Tag Requirements`**（`UTargetTagRequirementsGameplayEffectComponent`） |
+| 驱散/净化目标身上已有的其他 GE | `RemoveGameplayEffectsWithTags` | **`Remove Other Gameplay Effects`**（`URemoveOtherGameplayEffectComponent`） |
+| 让目标免疫某些标签的 GE | `GrantedApplicationImmunityTags` | **`Immunity`**（`UImmunityGameplayEffectComponent`） |
+| GE 持续期间临时阻止某些技能激活 | 需曲线靠 Tag 绕行 | **`Block Abilities with Tags`**（`UBlockAbilityTagsGameplayEffectComponent`） |
+| GE 持续期间临时授予目标某个技能 | `GrantedAbilities` | **`Abilities`**（`UAbilitiesGameplayEffectComponent`） |
+
+> **实战小技巧**：添加 `Target Tags` 组件后，里面有 `Added`、`Removed`、`CombinedTags` 三个框——把要赋予的标签填进 **`Added`** 即可（`CombinedTags` 是引擎自动汇总父类和子类的只读预览）。
 
 ---
 
-## 完成检查清单
+## 6. `GameplayCue`：把特效和音效从逻辑里剥离出来
 
-- [ ] 你能说出GE的四种类型（Instant/Duration/Infinite/Periodic）及其区别吗？
-- [ ] 你理解Modifier的四种操作（Add/Multiply/Override/Divide）吗？
-- [ ] 你能区分Magnitude的四种计算方式（ScalableFloat/AttributeBased/MMC/SetByCaller）吗？
-- [ ] 你能写出一个MMC自定义计算类的完整代码吗？
-- [ ] 你理解GE模板和Spec实例的区别吗？
-- [ ] 你知道如何创建Spec并设置SetByCaller值吗？
-- [ ] 你理解Application Tag Requirements的作用吗？
-- [ ] 你理解堆叠规则（Stacking）的两种类型（AggregateByTarget/BySource）吗？
-- [ ] 你知道Snapshot快照模式和实时模式的区别吗？
-- [ ] 你理解GE如何授予技能吗？
+伤害、中毒、回血这些逻辑归 GE 管，而**伴随它们出现的爆炸粒子、受击音效、屏幕抖动、头顶眩晕转圈特效**，交给 **`GameplayCue`（简称 GC）**。
+
+核心规则只有三条：
+
+1. **命名硬性铁律**：所有 GameplayCue 标签**必须以 `GameplayCue.` 开头**（例如 `GameplayCue.Impact.Fire`、`GameplayCue.Buff.Stun`），否则 GAS 的 Cue 管理器直接忽略，不会触发！
+2. **两类资产对应两种生命周期**：
+   - **`UGameplayCueNotify_Static`**（对应 `Execute`）：一次性瞬发表现（火球爆炸火花、受击音效），不生成 Actor，开销极低。适合挂在 `Instant` GE 或 `Periodic` GE 的周期触发上，也可直接由代码调 `ASC->ExecuteGameplayCue(...)`。
+   - **`AGameplayCueNotify_Actor`**（对应 `OnActive` / `WhileActive` / `OnRemove`）：持续存在的可视化对象（人物周身燃烧特效、头顶眩晕星星），GE 挂上时自动生成，GE 移除时自动销毁。适合挂在 `Duration` / `Infinite` GE 上。
+3. **自动跨网同步且省带宽**：服务器只管把 GE 施加给目标（或在 GE 的 `Display → Gameplay Cues` 里填好 Cue 标签），GAS 会自动走极轻量的 Cue 同步通道通知所有相关客户端播放表现，Dedicated Server 默认跳过视觉渲染；**严禁在 GameplayCue 里写扣血、加状态等核心游戏逻辑**（Cue 可能因为网络丢包或相关性裁剪被跳过）。
 
 ---
 
-> **下一节**：[13.5 GameplayTag](./05-GameplayTag.md) — 层级标签系统详解
+## 自测检查
+
+确认你能清楚回答下面 4 个问题，再进入下一节：
+
+- [ ] `Instant` GE 和 `Duration` / `Infinite` GE 对属性修改的本质区别是什么？为什么带 `Period > 0` 的 `Duration` 中毒效果结束后，掉的血不会涨回去？
+- [ ] 为什么给一个 `Instant` GE 添加 `Target Tags` 组件给目标挂眩晕标签不会生效？
+- [ ] 在 UE 5.4/5.5+ 编辑器里配置一个冷却 GE，找不到老教程里的 `InheritableOwnedTagsContainer` 怎么办？应该添加哪个 Component？
+- [ ] `UGameplayCueNotify_Static` 和 `AGameplayCueNotify_Actor` 分别适合什么类型的表现？为什么不能把扣血逻辑放进 GameplayCue 里？

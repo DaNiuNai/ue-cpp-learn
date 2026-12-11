@@ -1,1312 +1,371 @@
-# 12.2 RPC与属性同步
+# 12.2 RPC 与属性同步
 
-> **目标**：掌握RPC（远程过程调用）和属性复制的原理与实现，能够编写网络同步的游戏逻辑。
+UE5 多人游戏里的跨机器通信，归根结底就靠两套机制：**RPC（远程过程调用）** 和 **属性同步（Replication）**。
 
----
-
-## 目录
-
-1. [什么是RPC](#什么是rpc)
-2. [Server RPC](#server-rpc)
-3. [Client RPC](#client-rpc)
-4. [NetMulticast RPC](#netmulticast-rpc)
-5. [Reliable vs Unreliable](#reliable-vs-unreliable)
-6. [属性同步（Replication）](#属性同步replication)
-7. [DOREPLIFETIME 宏](#doreplifetime-宏)
-8. [复制条件](#复制条件)
-9. [OnRep 回调函数](#onrep-回调函数)
-10. [RPC 与属性同步的对比总结](#rpc-与属性同步的对比总结)
-11. [小结与检查清单](#小结与检查清单)
+写多人逻辑最容易犯的错，不是记不住语法，而是**把这两者用反了**，或者踩进 UE 隐藏很深的归属权（Ownership）与 `OnRep` 陷阱。这一节把规则、路由和真实踩坑一次讲透。
 
 ---
 
-## 什么是RPC
+## 1. 先立一条铁律：RPC 发事件，属性同步管状态
 
-### 基本概念
+开始写代码前，先记住这个判断标准：
 
-**RPC（Remote Procedure Call，远程过程调用）** 是一种让一台机器调用另一台机器上的函数的机制。在 UE5 中，RPC 是客户端和服务器之间通信的基本方式。
+- **属性同步（Replication）**：负责**持续存在的状态**（血量、存活/死亡、当前持有的武器、门是否开着、弹药数）。
+- **RPC**：负责**一次性动作或瞬时表现**（客户端发起开火请求、爆炸瞬间的粒子/音效、只弹给某位玩家的伤害飘字）。
 
-打个比方：
+为什么不能混用？想想 **中途加入（Late Joiner）** 和 **网络相关性（Net Relevancy）**：
 
-- **普通函数调用**：你喊自己房间里的朋友帮忙拿水（同一台机器上）。
-- **RPC**：你打电话给隔壁房间的朋友，请他帮忙拿水（不同的机器）。
+> 假设玩家 A 被击杀时，服务器只发了一个 `MulticastPlayDeath()` RPC 让所有客户端播放倒地动画，而没有把 `bIsDead` 设为同步属性。10 秒后，远处的玩家 B 跑进视野（或刚连入房间）——玩家 B 压根没收到过 10 秒前那个 RPC，在他的屏幕里，早就死掉的 A 还会直挺挺站着。
 
-### UE5 中的三种 RPC 类型
+**凡是“后进视野的玩家也需要知道当前结果”的东西，一律用属性同步；只有“错过了就无所谓”的瞬时事件，才用 Multicast RPC。**
 
-| RPC 类型             | 谁可以调用 | 在哪里执行   | 典型用途                   |
-| -------------------- | ---------- | ------------ | -------------------------- |
-| **Server RPC**       | 客户端     | 服务器       | 客户端请求开火、拾取物品   |
-| **Client RPC**       | 服务器     | 拥有者客户端 | 显示伤害数字、播放特定声音 |
-| **NetMulticast RPC** | 服务器     | 服务器和相关客户端 | 播放枪口火焰、爆炸特效     |
+---
 
-> **注意**：NetMulticast 只有在服务器对一个会复制的Actor调用时，才会发送到相关客户端。客户端自己调用Multicast函数时，不会自动广播给其他机器。
+## 2. 写同步代码前的两个前提（不满足全都不工作）
 
-### RPC 的声明语法
+### 前提 1：Actor 必须开启复制
+
+如果一个 Actor 没开启复制，它上面的属性同步和 RPC 全是摆设：
 
 ```cpp
-// Server RPC — 客户端调用，服务器执行
-UFUNCTION(Server, Reliable)
-void ServerDoSomething();
+AMyCombatCharacter::AMyCombatCharacter()
+{
+    bReplicates = true;  // ACharacter 默认已为 true；自定义 AActor 默认是 false，必须手动打开
+}
+```
 
-// Client RPC — 服务器调用，拥有者客户端执行
-UFUNCTION(Client, Reliable)
-void ClientShowMessage(const FString& Message);
+如果是自定义的 `UActorComponent` 需要同步属性或 RPC，在其构造函数里调用：
 
-// NetMulticast RPC — 服务器调用，服务器和相关客户端执行
-UFUNCTION(NetMulticast, Reliable)
-void MulticastPlayEffect(FVector Location);
+```cpp
+SetIsReplicatedByDefault(true);
+```
+
+### 前提 2：理解网络归属权（Ownership）
+
+客户端不是想调哪个 Actor 的 `Server` RPC 就能调的。UE 规定：**客户端只能在“归自己所有（Owned）”的 Actor 上发起 `Server` RPC**。
+
+引擎怎么判断归属？沿着 `Actor->GetOwner()` 一路往上找，看能不能找到该客户端对应的 `APlayerController`（进而关联到它的 `UNetConnection`）：
+
+- 玩家自己的 `APlayerController`：天然归该客户端所有。
+- 被该 `PlayerController` 控制的 `APawn` / `ACharacter`：天然归该客户端所有。
+- 你手动 `SpawnActor` 后调用 `Weapon->SetOwner(MyCharacter)` 的武器：也归该客户端所有。
+- **场景里的公共物体（比如路边的宝箱、门、地板开关）**：默认没有 Owner（`GetOwner() == nullptr`）！
+
+```cpp
+// ❌ 经典翻车：在客户端直接对场景里的公共宝箱调 Server RPC
+// 宝箱没有归属这个客户端的 Owner，引擎会直接静默丢弃这次调用，服务器根本收不到
+ChestActor->ServerOpenChest();
+
+// ✅ 正确做法：通过玩家自己拥有的 Character 或 PlayerController 发给服务器，再由服务器操作宝箱
+MyCharacter->ServerInteractWithActor(ChestActor);
 ```
 
 ---
 
-## Server RPC
+## 3. 三种 RPC 的真实路由规则
 
-### 核心理解
+UE5 提供三种 RPC：`Server`、`Client`、`NetMulticast`。它们的行为取决于**谁调用它**以及**归属权**：
 
-Server RPC 是**最常用**的 RPC 类型。它的工作流程是：
+| RPC 类型 | 发起方是服务器 | 发起方是拥有者客户端 | 发起方是非拥有者客户端 | 典型用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`Server`** | 服务器本地直接执行 | 发送到**服务器**执行 | **静默丢弃** | 客户端请求开火、交互、释放技能 |
+| **`Client`** | 发送到**拥有者客户端**执行（若归 Listen Server 房主则在服务器本地执行；无 Owner 则不执行） | 仅在调用方**本地直接执行**（不跨网） | 仅在调用方**本地直接执行**（不跨网） | 服务器通知特定玩家弹窗、显示伤害飘字 |
+| **`NetMulticast`** | **服务器自身 + 所有相关客户端**都执行 | 仅在调用方**本地直接执行**（绝不广播） | 仅在调用方**本地直接执行**（绝不广播） | 枪口火花、受击粒子、爆炸音效 |
 
-1. **客户端**调用 `ServerDoSomething()`。
-2. 这个调用**不会在客户端执行**，而是通过网络发送到服务器。
-3. **服务器**收到后，执行实际的逻辑。
-4. 如果需要，服务器再把结果同步回所有客户端。
+注意表里两个新手最容易搞错的细节：
 
-### 完整代码示例：客户端请求开火
+1. **在客户端调用 `Client` RPC 或 `NetMulticast` RPC 并不是“什么都不发生”**，它会在本机像普通函数一样执行一遍，只是不会跨网络发包。
+2. **服务器调用 `NetMulticast` 时，服务器自己也会执行 `_Implementation()`！** 如果是 Dedicated Server（无画面独立服务器），记得跳过粒子、音效和 UI 逻辑，避免白白消耗服务器性能。
+
+### `_Implementation` 与 `WithValidation` 的真相
+
+声明 RPC 时，头文件写原函数名，UHT 会自动生成网络转发桩函数；`.cpp` 里需要实现带 `_Implementation` 后缀的真正逻辑。
+
+如果声明里加了 `WithValidation`，还必须额外实现返回 `bool` 的 `_Validate` 函数。**这里有一个极大的误区：**
+
+> **`_Validate()` 返回 `false` 时，UE 不会温和地拒绝请求，而是将其判定为作弊/协议破坏，直接把该客户端踢下线！**
+
+因此，`_Validate()` 和 `_Implementation()` 的校验分工必须分清：
+
+- **`_Validate()`**：只拦“正常客户端代码绝对不可能发出来的非法数据”（例如坐标包含 `NaN`、数组越界、篡改过的非法枚举值）。
+- **`_Implementation()`**：做所有正常的业务判断（子弹够不够、冷却好没好、角色死没死、距离够不够）——不满足直接 `return;`，千万不要因为玩家手速快多点了一下开火就把人家踢掉线。
+
+### `Reliable` vs `Unreliable`：别到处乱标 `Reliable`
+
+- **`Reliable`（可靠）**：保证按顺序送达，丢包会自动重传。适合**低频且丢了会破坏游戏流程**的调用（开火请求、拾取物品、触发交互、局末结算）。
+- **`Unreliable`（不可靠）**：发出去不管丢不丢包，延迟最低。适合**高频调用**和**纯表现类 Multicast**（枪口火焰、子弹拖尾、脚步声、受击火花）。
+
+> **为什么绝不能滥用 `Reliable`？** UE 每个客户端连接的可靠通道缓冲是有上限的。如果你把每帧调用的 RPC 或高频触发的 `NetMulticast` 特效标成 `Reliable`，网络稍一波动就会塞爆可靠队列，导致引擎**强制断开客户端连接**（Reliable Buffer Overflow）。
+
+> **另外避坑**：不要试图自己写一个 `ServerMoveToLocation` RPC 去调 `SetActorLocation()` 来做角色移动同步。`ACharacter` 自带的 `UCharacterMovementComponent` 已经实现了一整套客户端预测与服务器纠偏机制，自己手写位置 RPC 只会和它冲突（下一节专门讲移动预测）。
+
+---
+
+## 4. 属性同步（Replication）三步走
+
+让一个成员变量自动从服务器同步到客户端，固定三步，缺一不可：
+
+1. Actor 构造函数确保 `bReplicates = true;`。
+2. 头文件用 `UPROPERTY(Replicated)` 或 `UPROPERTY(ReplicatedUsing = OnRep_xxx)` 标记变量（`OnRep_xxx` 函数必须加 `UFUNCTION()`，否则绑定静默失效）。
+3. `.cpp` 引入 `#include "Net/UnrealNetwork.h"`，重写 `GetLifetimeReplicatedProps`，调用 `Super::GetLifetimeReplicatedProps(OutLifetimeProps);` 后用 `DOREPLIFETIME` 注册。
+
+### 关于 `GetLifetimeReplicatedProps` 的常见误解
+
+这个函数是引擎为某个 **`UClass` 构建复制布局（`FRepLayout`）时采集规则用的**，不是每次变量修改时都会运行。
+
+- ❌ **不要**在 `GetLifetimeReplicatedProps` 里写运行期动态分支（比如 `if (bInCombat) DOREPLIFETIME(...)`），这样写不起作用。
+- ✅ 如果确实要在运行期动态开关某个属性的复制，应将其注册为 `COND_Custom`，再重写 `PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker)`，在里面调用 `DOREPLIFETIME_ACTIVE_OVERRIDE(AMyClass, MyProp, bShouldReplicate)`。
+
+### 常用复制条件（`DOREPLIFETIME_CONDITION`）
+
+并非所有属性都要发给全图玩家，按需加条件能省掉大量带宽：
+
+| 复制条件 | 同步对象 | 典型用途 |
+| :--- | :--- | :--- |
+| `COND_None` | 所有相关客户端（`DOREPLIFETIME` 默认行为） | 血量、存活状态、当前装备的外观 |
+| `COND_OwnerOnly` | 仅拥有者客户端 | 弹药数、背包详情、个人任务进度（顺带防透视外挂） |
+| `COND_SkipOwner` | 除拥有者以外的所有相关客户端 | 拥有者本地已预测/已知、只需同步给旁观者的外观参数 |
+| `COND_SimulatedOnly` | 仅 `SimulatedProxy`（第三方视角看到的别人） | 类似 `SkipOwner`，常用于第三人称同步动画状态 |
+| `COND_InitialOnly` | 仅在 Actor 初次进入客户端视野时同步一次 | 出生后永不改变的初始配置（如角色职业 ID） |
+| `COND_Custom` | 由 `PreReplication` 中的 `DOREPLIFETIME_ACTIVE_OVERRIDE` 动态控制 | 特殊按需同步场景 |
+
+---
+
+## 5. C++ `OnRep` 必须知道的 3 个实战真相
+
+当客户端收到服务器同步过来的新值时，会自动触发 `ReplicatedUsing` 指定的 `OnRep` 回调。但在 C++ 里用它，有三个坑新手几乎必踩：
+
+### 真相 1：C++ 的 `OnRep` 在服务器上不会自动调用！
+
+这点和蓝图的 `RepNotify` **完全不同**：在蓝图里改一个 `RepNotify` 变量，服务器和客户端都会触发 `OnRep`；但在 **C++ 里，服务器修改属性绝对不会自动触发 `OnRep`**！
+
+- **Dedicated Server（独立服务器）**：通常不画 UI 也不播特效，不触发正好。
+- **Listen Server（监听服务器，即房主既是服务器又是玩家）**：如果你只在 `OnRep_Health` 里刷新血条 UI，房主自己掉血后血条根本不动！
+
+**标准解法**：在服务器改完属性后，如果当前不是独立服务器（`GetNetMode() != NM_DedicatedServer`），手动补调一次 `OnRep_Health(OldHealth)`。
+
+### 真相 2：`OnRep` 支持带一个“旧值”参数
+
+很多人为了知道“这次是掉血还是回血”，会自己多存一个 `LastHealth` 变量。其实 UE 的 `OnRep` 原生支持接收一个参数——**同步前的旧值**（参数类型需与属性一致，结构体可用 `const FMyStruct&`）：
 
 ```cpp
-// ===== 头文件：MyCharacter.h =====
+// 收到同步时，Health 已经被引擎写成新值，OldHealth 是更新前的值
+UFUNCTION()
+void OnRep_Health(float OldHealth);
+```
+
+> ❌ **千万别在 `OnRep` 成员函数里写 `static bool bFirstTime = true;` 来判断是不是初次同步！** C++ 的函数内 `static` 变量是**所有角色实例共享、且在编辑器多次 PIE 运行之间不重置**的。正确做法是用类成员变量记录状态，或直接对比 `OldHealth`。
+
+### 真相 3：单向覆盖 + 仅值变化时同步
+
+属性同步永远是 **Server → Client 单向的**：
+
+- 客户端本地修改 `Replicated` 变量既不会同步给服务器，也不会“死循环”，只会在服务器下一次同步过来时被无情覆盖。
+- UE 通过对比上次同步的快照，**只有值真正发生变化时**才会发包并触发客户端 `OnRep`。
+
+---
+
+## 6. 完整实战示例：开火、扣血与多端表现
+
+下面用一个完整的角色片段把 `Server` RPC、`Client` RPC、`NetMulticast`、`DOREPLIFETIME_CONDITION`、带旧值的 `OnRep` 以及 Listen Server 兼容串在一起：
+
+```cpp
+// MyCombatCharacter.h
 #pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
-#include "MyCharacter.generated.h"
+#include "MyCombatCharacter.generated.h"
 
 UCLASS()
-class MYGAME_API AMyCharacter : public ACharacter
+class MYGAME_API AMyCombatCharacter : public ACharacter
 {
     GENERATED_BODY()
 
 public:
-    // ============================================
-    // Server RPC — 客户端调用，服务器执行
-    // ============================================
+    AMyCombatCharacter();
 
-    // 声明一个 Server RPC 函数
-    // 客户端调用此函数请求开火
-    // 服务器验证后执行真正的开火逻辑
-    UFUNCTION(Server, Reliable, WithValidation)  // ← Server：客户端请求服务器执行；WithValidation：生成验证入口
-    void ServerFireWeapon();         //   Reliable：连接正常时会重传直到确认，别用于高频事件
+    // 绑定到开火按键（仅本地玩家触发）
+    void TryFire(const FVector& AimTarget);
 
-    // ☆ 重要：带 WithValidation 的 Server RPC 必须在 .cpp 中实现以下两个函数：
-    //   1. ServerFireWeapon_Implementation() — 服务器端的实际执行逻辑
-    //   2. ServerFireWeapon_Validate()      — 服务器端的参数验证
+    // 仅由服务器调用：对角色造成伤害
+    void ApplyDamageOnServer(float Damage, bool bIsCritical);
 
-    // ============================================
-    // 带参数的 Server RPC
-    // ============================================
+protected:
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
-    // 客户端请求在指定位置使用指定类型的武器开火
-    UFUNCTION(Server, Reliable, WithValidation)
-    void ServerFireAtTarget(FVector TargetLocation, int32 WeaponType);
-
-    // ============================================
-    // Unreliable 版本的 Server RPC（用于高频操作）
-    // ============================================
-
-    // 客户端请求移动/旋转（高频，允许丢包）
-    UFUNCTION(Server, Unreliable)
-    void ServerMoveToLocation(FVector NewLocation, FRotator NewRotation);
-
-private:
-    // 弹药计数
-    int32 CurrentAmmo = 30;
-
-    // 服务器端的实际开火逻辑（不是 RPC，只是被 Server RPC 调用）
-    void PerformFireOnServer();
-};
-```
-
-```cpp
-// ===== 实现文件：MyCharacter.cpp =====
-#include "MyCharacter.h"
-#include "Net/UnrealNetwork.h"
-#include "Engine/Engine.h"
-
-/// ============================================
-// Server RPC 的实现
-/// ============================================
-
-// 服务器端执行的实际函数
-// 命名规则：函数名 + _Implementation
-void AMyCharacter::ServerFireWeapon_Implementation()
-{
-    // 💡 这个函数只在服务器上运行！
-    // 客户端调用 ServerFireWeapon() 后，UE 引擎自动把调用发送到服务器，
-    // 然后服务器执行这个 _Implementation 函数。
-
-    // ===== 步骤1：验证请求是否合法 =====
-    // 永远不要信任客户端的数据！验证一切！
-    if (CurrentAmmo <= 0)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("开火失败：没有弹药了！"));
-        return;  // 拒绝！客户端无法作弊
-    }
-
-    // ===== 步骤2：执行真正的逻辑 =====
-    // 因为我们在服务器上（HasAuthority() 为 true），所以可以安全地修改状态
-    CurrentAmmo--;          // 消耗一发弹药
-    PerformFireOnServer();  // 服务器端执行真正的射击逻辑
-
-    // ===== 步骤3：记录日志 =====
-    UE_LOG(LogTemp, Log, TEXT("服务器：玩家开火！剩余弹药：%d"), CurrentAmmo);
-
-    // 注意：CurrentAmmo 如果是 Replicated 属性，服务器修改后会在后续复制更新中同步到客户端
-}
-
-// 验证函数 — 服务器在执行 _Implementation 之前调用
-// 命名规则：函数名 + _Validate
-// ★ 返回值 true = 验证通过，继续执行 _Implementation
-// ★ 返回值 false = 验证失败，拒绝这个 RPC 调用，客户端可能被踢出
-bool AMyCharacter::ServerFireWeapon_Validate()
-{
-    // ===== 基础验证 =====
-    // 验证弹药数量合法性（防止客户端发送负数弹药）
-    if (CurrentAmmo < 0)
-    {
-        // 弹药数量异常！可能是作弊者
-        UE_LOG(LogTemp, Error, TEXT("SUSPICIOUS：客户端报告的弹药数异常！"));
-        return false;  // 拒绝！不执行 _Implementation
-    }
-
-    // ===== 可以添加更多验证 =====
-    // 例如：检查射击间隔是否合法（防止射速外挂）
-    // 例如：检查武器类型是否合法
-
-    return true;  // 验证通过
-}
-
-/// ============================================
-// 带参数的 Server RPC 实现
-/// ============================================
-
-void AMyCharacter::ServerFireAtTarget_Implementation(
-    FVector TargetLocation,      // 客户端声称的目标位置
-    int32 WeaponType             // 客户端选择的武器类型
-)
-{
-    // ===== 验证客户端提交的数据 =====
-
-    // 验证1：目标位置是否在合理范围内？
-    if (TargetLocation.Size() > 100000.0f)  // 10万单位，大约1公里
-    {
-        UE_LOG(LogTemp, Warning, TEXT("目标位置太远了！可能是作弊"));
-        return;
-    }
-
-    // 验证2：武器类型是否合法？
-    if (WeaponType < 0 || WeaponType > 5)  // 假设只有0-5共6种武器
-    {
-        UE_LOG(LogTemp, Warning, TEXT("不存在的武器类型！可能是作弊"));
-        return;
-    }
-
-    // ===== 验证通过，执行逻辑 =====
-    // 执行精确的服务器端命中判定（Line Trace等）
-    UE_LOG(LogTemp, Log, TEXT("服务器：使用武器%d向(%f,%f,%f)开火"),
-        WeaponType,
-        TargetLocation.X, TargetLocation.Y, TargetLocation.Z
-    );
-}
-
-bool AMyCharacter::ServerFireAtTarget_Validate(
-    FVector TargetLocation,
-    int32 WeaponType
-)
-{
-    // 带参数的 Validate 也要验证参数
-    if (WeaponType < 0 || WeaponType > 5)
-    {
-        return false;
-    }
-    // 验证位置是否有 NaN（非数字）值（恶意客户端可能发送损坏的数据）
-    if (TargetLocation.ContainsNaN())
-    {
-        return false;
-    }
-    return true;
-}
-
-/// ============================================
-// Unreliable Server RPC 实现
-/// ============================================
-
-void AMyCharacter::ServerMoveToLocation_Implementation(
-    FVector NewLocation,
-    FRotator NewRotation
-)
-{
-    // 服务器接收到客户端发来的移动请求
-    // 因为是 Unreliable，可能丢包，但移动是高频操作，丢几帧问题不大
-
-    // 简单的反作弊：检查移动距离
-    FVector CurrentLocation = GetActorLocation();
-    float Distance = FVector::Dist(CurrentLocation, NewLocation);
-
-    // 如果一帧内移动了超过500单位（约5米），很可疑！
-    // （正常跑步一帧最多移动几十单位）
-    if (Distance > 500.0f)
-    {
-        // 可能是加速外挂或瞬移
-        UE_LOG(LogTemp, Warning, TEXT("SUSPICIOUS：一帧移动了%f单位！"), Distance);
-        // 可以拒绝这次移动，或回弹到上一个合法位置
-        return;
-    }
-
-    // 验证通过，更新服务器上的位置
-    SetActorLocation(NewLocation);
-    SetActorRotation(NewRotation);
-    // 注意：位置变化通过属性同步自动通知其他客户端
-}
-
-// 这个Unreliable RPC没有写WithValidation，所以只需要_Implementation
-// 仍然要在_Implementation内部做必要校验，尤其是客户端传来的位置/角度数据
-
-/// ============================================
-// 辅助函数：服务器端实际开火
-/// ============================================
-
-void AMyCharacter::PerformFireOnServer()
-{
-    // 这里执行服务器端的射线检测、伤害计算等
-    // 因为只有服务器执行，所以结果天然是权威的
-
-    // 伪代码示意：
-    // FHitResult Hit;
-    // GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility);
-    // if (Hit.bBlockingHit)
-    // {
-    //     对 Hit.GetActor() 造成伤害
-    // }
-}
-```
-
-### Server RPC 的调用方式
-
-```cpp
-// ===== 在客户端代码中调用 =====
-
-// ✅ 正确：客户端调用 Server RPC，由服务器执行
-void AMyCharacter::OnFireButtonPressed()
-{
-    // 这个方法在客户端上被调用（玩家按下了开火键）
-
-    if (IsLocallyControlled())        // 这是我自己的角色
-    {
-        ServerFireWeapon();           // 发送 RPC 到服务器
-        // ⚠️ 注意：ServerFireWeapon() 在客户端上什么都不执行！
-        // 客户端只是发送了一个网络请求
-
-        // 但是，你可以同时播放一些本地效果：
-        PlayLocalMuzzleFlash();       // 本地（预测性）枪口火焰
-        PlayLocalFireSound();         // 本地开火音效
-    }
-}
-
-// ❌ 错误：在服务器上调用 Server RPC（虽然能编译但没必要）
-void AMyCharacter::SomeServerFunction()
-{
-    if (HasAuthority())
-    {
-        // 已经在服务器上了，直接调用逻辑即可，不要绕一圈
-        ServerFireWeapon();  // 能工作但多余，直接调用 PerformFireOnServer() 更好
-    }
-}
-```
-
-### Server RPC 关键要点总结
-
-```cpp
-// 声明：
-UFUNCTION(Server, Reliable, WithValidation)    // 需要_Validate时才加WithValidation
-void ServerXxx();
-
-// 必须实现的函数：
-void ServerXxx_Implementation();  // 服务器执行的实际逻辑
-bool ServerXxx_Validate();        // 只有声明里写了WithValidation时才需要
-
-// 调用者：客户端（AutonomousProxy）
-// 执行者：服务器
-// 命名约定：以 "Server" 开头（如 ServerFire, ServerPickupItem）
-```
-
----
-
-## Client RPC
-
-### 核心理解
-
-Client RPC 是 Server RPC 的反向操作：
-
-1. **服务器**调用 `ClientShowMessage()`。
-2. 调用通过网络发送到**特定的客户端**（拥有者客户端）。
-3. **只有那个客户端**执行这个函数。
-4. 其他客户端**不会**执行。
-
-> **什么是"拥有者客户端"？** 就是控制这个 Actor 的客户端。比如你操控的角色，你就是这个 Actor 的拥有者客户端。
-
-### 完整代码示例
-
-```cpp
-// ===== 头文件：MyCharacter.h =====
-UCLASS()
-class MYGAME_API AMyCharacter : public ACharacter
-{
-    GENERATED_BODY()
-
-public:
-    /// ============================================
-    // Client RPC — 服务器调用，拥有者客户端执行
-    /// ============================================
-
-    // 给被击中的玩家显示伤害数字
-    // 服务器调用此函数，只有被击中的那个客户端会看到伤害数字
-    UFUNCTION(Client, Reliable)
-    void ClientShowDamageNumber(float DamageAmount, bool bIsCritical);
-
-    // 给被击中的玩家显示屏幕变红效果
-    UFUNCTION(Client, Reliable)
-    void ClientShowHitEffect(float DamagePercent);
-
-    // 发给特定玩家的消息（比如"你被踢出了游戏"）
-    UFUNCTION(Client, Reliable)
-    void ClientReceiveKickMessage(const FString& Reason);
-
-    // 高频更新（Unreliable 版本）
-    UFUNCTION(Client, Unreliable)
-    void ClientUpdateAmmoUI(int32 CurrentAmmo, int32 MaxAmmo);
-
-private:
-    // 血量（这将是一个 Replicated 属性，我们稍后讲到）
-    UPROPERTY(Replicated)
+    // 血量：所有相关客户端都需要看到（头顶血条/死亡状态）
+    UPROPERTY(ReplicatedUsing = OnRep_Health)
     float Health = 100.0f;
-};
-```
 
-```cpp
-// ===== 实现文件：MyCharacter.cpp =====
+    // 弹药：仅拥有者客户端需要知道（节省带宽并防止他人读取）
+    UPROPERTY(ReplicatedUsing = OnRep_Ammo)
+    int32 Ammo = 30;
 
-/// ============================================
-// Client RPC 的实现
-/// ============================================
+    UPROPERTY(EditDefaultsOnly, Category = "Combat")
+    float MaxHealth = 100.0f;
 
-void AMyCharacter::ClientShowDamageNumber_Implementation(
-    float DamageAmount,
-    bool bIsCritical
-)
-{
-    // 💡 这个函数只在"拥有者客户端"上执行！
-    // 也就是说，只有被击中的玩家自己的屏幕上会显示这个伤害数字
+    // OnRep 必须加 UFUNCTION()，可选接收更新前的旧值
+    UFUNCTION()
+    void OnRep_Health(float OldHealth);
 
-    // ===== 在这里更新本地UI =====
-    // 注意：UI操作不需要服务器权威，所以在客户端直接做就行
+    UFUNCTION()
+    void OnRep_Ammo(int32 OldAmmo);
 
-    if (bIsCritical)
-    {
-        // 暴击伤害显示为金色大字
-        // 伪代码：HUD->ShowDamageNumber(DamageAmount, FColor::Gold, 2.0f);
-        UE_LOG(LogTemp, Log, TEXT("暴击！受到 %f 点伤害"), DamageAmount);
-    }
-    else
-    {
-        // 普通伤害显示为白色
-        // 伪代码：HUD->ShowDamageNumber(DamageAmount, FColor::White, 1.0f);
-        UE_LOG(LogTemp, Log, TEXT("受到 %f 点伤害"), DamageAmount);
-    }
-}
+    // 客户端请求开火：低频关键操作用 Reliable；加 WithValidation 过滤畸形坐标
+    UFUNCTION(Server, Reliable, WithValidation)
+    void ServerFireAt(FVector TargetLocation);
 
-void AMyCharacter::ClientShowHitEffect_Implementation(float DamagePercent)
-{
-    // 屏幕边缘变红，血量越低越红
-    // 伪代码：HUD->SetDamageVignette(DamagePercent);
-    // 播放受击音效
-    // 伪代码：UGameplayStatics::PlaySound2D(this, HitSound);
+    // 服务器私发给受害者拥有者的伤害飘字
+    UFUNCTION(Client, Reliable)
+    void ClientShowDamagePopup(float Damage, bool bIsCritical);
 
-    UE_LOG(LogTemp, Log, TEXT("客户端：受击效果，血量百分比 %f"), DamagePercent);
-}
-
-void AMyCharacter::ClientReceiveKickMessage_Implementation(const FString& Reason)
-{
-    // 显示"你被踢出服务器"的UI
-    // 注意：这是 UI 层面的操作，在客户端执行很合适
-    UE_LOG(LogTemp, Warning, TEXT("你被踢出了游戏，原因：%s"), *Reason);
-}
-
-void AMyCharacter::ClientUpdateAmmoUI_Implementation(int32 CurrentAmmo, int32 MaxAmmo)
-{
-    // 更新弹药UI
-    // 因为是 Unreliable，可能丢包，但弹药UI每帧都更新，丢几帧没关系
-    // 伪代码：HUD->SetAmmo(CurrentAmmo, MaxAmmo);
-}
-```
-
-### Client RPC 的调用方式
-
-```cpp
-// ===== 在服务器代码中调用 Client RPC =====
-
-void AMyCharacter::ApplyDamageOnServer(float Damage)
-{
-    // ✅ 这段代码在服务器上执行
-    if (!HasAuthority())
-    {
-        return;  // 确保只在服务器执行
-    }
-
-    // 1. 先修改权威状态
-    Health -= Damage;
-
-    // 2. 如果血量降到0，角色死亡
-    if (Health <= 0)
-    {
-        Health = 0;
-        // ... 处理死亡逻辑
-    }
-
-    // 3. 如果角色还活着，通过 Client RPC 通知客户端的玩家
-    //    Client RPC 只发给"拥有者客户端"
-    bool bIsCritical = (Damage >= 50.0f);   // 假设50以上是暴击
-    ClientShowDamageNumber(Damage, bIsCritical);
-
-    // 4. 通知所有客户端播放受击特效（用多播RPC）
-    float DamagePercent = Health / 100.0f;
-    MulticastPlayHitEffect();  // 所有客户端都看到火花特效
-}
-
-// ❌ 错误：在客户端调用 Client RPC（无法工作）
-void AMyCharacter::SomeClientFunction()
-{
-    if (!HasAuthority())
-    {
-        // Client RPC 只能从服务器调用！客户端调用不会产生任何效果
-        ClientShowDamageNumber(10.0f, false); // ← 这行代码什么也不会发生！
-    }
-}
-```
-
-### Client RPC 与 Server RPC 的对比
-
-```cpp
-// ===== 对比：什么时候用 Server RPC，什么时候用 Client RPC =====
-
-// 场景：玩家按下开火键 →
-//   1. 客户端调用 Server RPC（ServerFireWeapon）发送给服务器
-//   2. 服务器验证弹药、执行射线检测、计算伤害
-//   3. 服务器对A造成伤害 → 对A调用 Client RPC（ClientShowDamageNumber）
-//   4. 服务器对B造成伤害 → 对B调用 Client RPC（ClientShowDamageNumber）
-//   5. 服务器调用 NetMulticast RPC（MulticastPlayMuzzleFlash）
-//      相关客户端都看到枪口火焰
-
-// Server RPC：客户端→服务器（"请求"）
-// Client RPC：服务器→特定客户端（"通知"）
-// NetMulticast RPC：服务器→服务器和相关客户端（"广播"）
-```
-
----
-
-## NetMulticast RPC
-
-### 核心理解
-
-NetMulticast RPC 用于从服务器向相关客户端"广播"一次性事件：
-
-1. **服务器**调用 `MulticastPlayEffect()`。
-2. 调用通过网络发送到这个复制Actor的**相关客户端**（Listen Server本地也会执行）。
-3. 服务器和收到该Actor复制的客户端都会执行这个函数。
-4. 客户端调用 NetMulticast RPC 只会在本地执行，不会广播给服务器或其他客户端。
-
-### 完整代码示例
-
-```cpp
-// ===== 头文件：MyCharacter.h =====
-UCLASS()
-class MYGAME_API AMyCharacter : public ACharacter
-{
-    GENERATED_BODY()
-
-public:
-    /// ============================================
-    // NetMulticast RPC — 服务器调用，服务器和相关客户端执行
-    /// ============================================
-
-    // 相关客户端都播放枪口火焰特效
-    UFUNCTION(NetMulticast, Reliable)
-    void MulticastPlayMuzzleFlash();
-
-    // 相关客户端都播放爆炸特效（带位置参数）
-    UFUNCTION(NetMulticast, Reliable)
-    void MulticastPlayExplosion(FVector ExplosionLocation, float ExplosionRadius);
-
-    // Unreliable 版本（用于高频特效）
+    // 枪口火花是瞬时纯表现，必须用 Unreliable，避免塞爆可靠队列
     UFUNCTION(NetMulticast, Unreliable)
-    void MulticastPlayTrailEffect(FVector StartLocation, FVector EndLocation);
-
-    // 所有客户端播放死亡动画
-    UFUNCTION(NetMulticast, Reliable)
-    void MulticastPlayDeathAnimation();
-
-    // 所有客户端显示击杀提示
-    UFUNCTION(NetMulticast, Reliable)
-    void MulticastShowKillFeed(const FString& KillerName, const FString& VictimName);
+    void MulticastPlayMuzzleFlash();
 };
 ```
 
 ```cpp
-// ===== 实现文件：MyCharacter.cpp =====
+// MyCombatCharacter.cpp
+#include "MyCombatCharacter.h"
+#include "Net/UnrealNetwork.h"  // DOREPLIFETIME 系列宏所在头文件
 
-void AMyCharacter::MulticastPlayMuzzleFlash_Implementation()
+AMyCombatCharacter::AMyCombatCharacter()
 {
-    // 💡 这个函数在"所有客户端"上执行（包括服务器如果是 Listen Server）
-    // 适合播放视觉效果，因为视觉效果不需要服务器权威
-
-    // 在枪口位置生成枪口火焰粒子特效
-    // 伪代码：
-    // UGameplayStatics::SpawnEmitterAttached(
-    //     MuzzleFlashParticle,       // 特效资产
-    //     WeaponMesh,                // 附着到武器模型
-    //     TEXT("MuzzleSocket"),      // 枪口插槽
-    //     FVector::ZeroVector,       // 相对位置（零点=就在插槽位置）
-    //     FRotator::ZeroRotator,     // 相对旋转
-    //     FVector(1.0f),             // 缩放
-    //     EAttachLocation::SnapToTarget  // 对齐模式
-    // );
-
-    UE_LOG(LogTemp, Log, TEXT("客户端：播放枪口火焰！"));
+    bReplicates = true;
 }
 
-void AMyCharacter::MulticastPlayExplosion_Implementation(
-    FVector ExplosionLocation,
-    float ExplosionRadius
-)
+void AMyCombatCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
-    // 所有客户端都在指定位置播放爆炸特效
-    // 注意：因为所有客户端使用相同的位置参数，所以爆炸看起来在同一个地方
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-    // 伪代码：
-    // UGameplayStatics::SpawnEmitterAtLocation(
-    //     GetWorld(),
-    //     ExplosionParticle,       // 爆炸粒子
-    //     ExplosionLocation,       // 爆炸位置（服务器发来的）
-    //     FRotator::ZeroRotator,
-    //     FVector(ExplosionRadius / 100.0f)  // 根据半径调整大小
-    // );
-
-    UE_LOG(LogTemp, Log, TEXT("客户端：播放爆炸特效于(%f,%f,%f)，半径%f"),
-        ExplosionLocation.X, ExplosionLocation.Y, ExplosionLocation.Z,
-        ExplosionRadius
-    );
+    DOREPLIFETIME(AMyCombatCharacter, Health);
+    DOREPLIFETIME_CONDITION(AMyCombatCharacter, Ammo, COND_OwnerOnly);
 }
 
-void AMyCharacter::MulticastPlayTrailEffect_Implementation(
-    FVector StartLocation,
-    FVector EndLocation
-)
+void AMyCombatCharacter::TryFire(const FVector& AimTarget)
 {
-    // Unreliable 多播：用于高频更新的拖尾特效
-    // 可能丢包，但特效丢了也无所谓
+    if (!IsLocallyControlled())
+    {
+        return;
+    }
 
-    // 伪代码：生成子弹拖尾特效
-    UE_LOG(LogTemp, Verbose, TEXT("客户端：播放子弹拖尾"));
+    // 客户端先做一层本地前置过滤，没子弹就别浪费网络包（服务器仍会再次权威校验）
+    if (Ammo <= 0)
+    {
+        return;
+    }
+
+    ServerFireAt(AimTarget);
 }
 
-void AMyCharacter::MulticastPlayDeathAnimation_Implementation()
+bool AMyCombatCharacter::ServerFireAt_Validate(FVector TargetLocation)
 {
-    // 所有客户端看到这个角色播放死亡动画
-    // 假设 DeathMontage 是一个 UAnimMontage
-    // PlayAnimMontage(DeathMontage);
-
-    UE_LOG(LogTemp, Log, TEXT("客户端：播放死亡动画"));
+    // 只拦截正常客户端不可能发出的畸形数据；返回 false 会直接断开该客户端
+    return !TargetLocation.ContainsNaN();
 }
 
-void AMyCharacter::MulticastShowKillFeed_Implementation(
-    const FString& KillerName,
-    const FString& VictimName
-)
+void AMyCombatCharacter::ServerFireAt_Implementation(FVector TargetLocation)
 {
-    // 所有客户端显示击杀信息
-    // 伪代码：HUD->AddKillFeedEntry(KillerName, VictimName);
-    UE_LOG(LogTemp, Log, TEXT("击杀提示：%s 击杀了 %s"), *KillerName, *VictimName);
-}
-```
+    // 正常业务校验放在 _Implementation，不满足直接 return，不能踢掉玩家
+    if (Ammo <= 0 || Health <= 0.0f)
+    {
+        return;
+    }
 
-### NetMulticast RPC 的调用方式
+    const int32 OldAmmo = Ammo;
+    Ammo--;
 
-```cpp
-// ===== 在服务器代码中调用多播 RPC =====
+    // Listen Server 上 C++ 不会自动触发 OnRep，房主本地需手动补调刷新 UI
+    if (GetNetMode() != NM_DedicatedServer)
+    {
+        OnRep_Ammo(OldAmmo);
+    }
 
-void AMyCharacter::FireWeaponOnServer()
-{
-    if (!HasAuthority()) return;  // 只在服务器执行
-
-    // 执行射线检测...
-
-    // 1. 播放枪口火焰 — 所有客户端都要看到
+    // 广播瞬时枪口火花（服务器本身也会跑，内部跳过 Dedicated Server）
     MulticastPlayMuzzleFlash();
 
-    // 2. 如果命中了爆炸桶，播放爆炸 — 所有客户端都要看到
-    if (bHitExplosiveBarrel)
+    // 此处由服务器执行射线检测与命中判定，命中目标后调用目标的 ApplyDamageOnServer(...)
+}
+
+void AMyCombatCharacter::ApplyDamageOnServer(float Damage, bool bIsCritical)
+{
+    if (!HasAuthority() || Damage <= 0.0f || Health <= 0.0f)
     {
-        MulticastPlayExplosion(HitLocation, 300.0f);
+        return;
     }
 
-    // 3. 如果击杀了一个玩家
-    if (bKilledPlayer)
+    const float OldHealth = Health;
+    Health = FMath::Clamp(Health - Damage, 0.0f, MaxHealth);
+
+    if (GetNetMode() != NM_DedicatedServer)
     {
-        // 显示击杀提示 — 所有客户端看到
-        MulticastShowKillFeed(GetName(), VictimPlayer->GetName());
+        OnRep_Health(OldHealth);
+    }
 
-        // 播放死亡动画 — 所有客户端看到
-        VictimPlayer->MulticastPlayDeathAnimation();
+    // 仅通知被击中角色的拥有者客户端显示受击飘字
+    ClientShowDamagePopup(Damage, bIsCritical);
+}
 
-        // 给被击杀的玩家显示特定的 UI（用 Client RPC）
-        VictimPlayer->ClientShowDeathScreen();  // 只有死者看到
+void AMyCombatCharacter::OnRep_Health(float OldHealth)
+{
+    // 借助 OldHealth 直接区分掉血与回血
+    if (Health < OldHealth)
+    {
+        UE_LOG(LogTemp, Log, TEXT("受到 %.1f 点伤害，当前血量：%.1f"), OldHealth - Health, Health);
+    }
+
+    if (Health <= 0.0f)
+    {
+        // 死亡是持续状态，由同步过来的 Health<=0 驱动（新进视野的玩家也能看到倒地状态）
+        UE_LOG(LogTemp, Log, TEXT("角色已死亡，切换倒地表现"));
     }
 }
 
-// ❌ 错误：客户端调用 NetMulticast RPC
-void AMyCharacter::OnClientTriesToBroadcast()
+void AMyCombatCharacter::OnRep_Ammo(int32 OldAmmo)
 {
-    if (!HasAuthority())
+    UE_LOG(LogTemp, Log, TEXT("弹药变化：%d -> %d，刷新本地 HUD"), OldAmmo, Ammo);
+}
+
+void AMyCombatCharacter::ClientShowDamagePopup_Implementation(float Damage, bool bIsCritical)
+{
+    UE_LOG(LogTemp, Log, TEXT("本地飘字：%.1f%s"), Damage, bIsCritical ? TEXT(" (暴击)") : TEXT(""));
+}
+
+void AMyCombatCharacter::MulticastPlayMuzzleFlash_Implementation()
+{
+    // Dedicated Server 不需要播放粒子和音效
+    if (GetNetMode() == NM_DedicatedServer)
     {
-        // 客户端调用多播 RPC 只会在本地执行，不会广播给服务器或其他客户端
-        // 真正的多播必须由服务器在可复制Actor上发起
-        MulticastPlayMuzzleFlash();  // ← 只影响本机，不是网络广播
+        return;
     }
+
+    UE_LOG(LogTemp, Log, TEXT("播放枪口火花与开火音效"));
 }
 ```
 
 ---
 
-## Reliable vs Unreliable
+## 7. 决策速查表
 
-### 核心对比
+遇到同步需求拿不准时，直接查这张表：
 
-```cpp
-// Reliable（可靠）：连接正常时重传直到确认，并保持顺序
-UFUNCTION(Server, Reliable)
-void ServerImportantAction();
-
-// Unreliable（不可靠）：不保证送达，可能丢包
-UFUNCTION(Server, Unreliable)
-void ServerFrequentUpdate();
-```
-
-### 详细对比表
-
-| 特性     | Reliable                | Unreliable           |
-| -------- | ----------------------- | -------------------- |
-| 送达保证 | ✅ 保证送达，丢包会重发 | ❌ 不保证送达        |
-| 顺序保证 | ✅ 保证按发送顺序到达   | ❌ 可能乱序          |
-| 延迟     | 可能较高（需要重传）    | 较低（不重传）       |
-| 带宽占用 | 较高（有确认包）        | 较低                 |
-| 适用场景 | 重要的一次性事件        | 高频的、可丢失的更新 |
-
-### 使用场景指南
-
-```cpp
-// ===== ✅ 应该使用 Reliable 的场景 =====
-
-// 原因：这些事件"必须"到达，一次都不能丢
-UFUNCTION(Server, Reliable)
-void ServerFireWeapon();           // 开火请求（丢了=玩家白按了）
-
-UFUNCTION(Server, Reliable)
-void ServerPickupItem(AActor* Item); // 拾取物品（丢了=物品还在）
-
-UFUNCTION(Server, Reliable)
-void ServerRespawnCharacter();     // 重生请求
-
-UFUNCTION(Client, Reliable)
-void ClientShowKillMessage();      // 击杀提示（必须显示）
-
-UFUNCTION(NetMulticast, Reliable)
-void MulticastEndGame(int32 WinningTeam); // 游戏结束消息（超级重要！）
-
-// ===== ✅ 应该使用 Unreliable 的场景 =====
-
-// 原因：这些事件高频发生，丢几个不影响体验
-UFUNCTION(Server, Unreliable)
-void ServerUpdateAimPitch(float Pitch); // 每帧更新瞄准角度
-
-UFUNCTION(Server, Unreliable)
-void ServerUpdateMovement(FVector Location); // 每帧更新位置
-
-UFUNCTION(NetMulticast, Unreliable)
-void MulticastUpdateFootstepSound(); // 脚步声（偶尔丢一个无所谓）
-
-UFUNCTION(NetMulticast, Unreliable)
-void MulticastPlayContinuousTrail(); // 持续拖尾特效
-
-// ===== ❌ 错误做法 =====
-
-// 错误1：把重要事件标记为 Unreliable
-UFUNCTION(Server, Unreliable)
-void ServerPurchaseItem();  // ❌ 购买道具不能丢！应该用 Reliable
-
-// 错误2：把高频更新标记为 Reliable
-UFUNCTION(Server, Reliable)
-void ServerUpdateCameraRotation(FRotator Rot); // ❌ 每帧调用会塞爆网络带宽
-```
+| 你要同步什么？ | 推荐机制 | 关键配置 |
+| :--- | :--- | :--- |
+| 血量、护甲、存活状态、当前装备 | 属性同步 | `UPROPERTY(ReplicatedUsing = OnRep_xxx)` + `DOREPLIFETIME` |
+| 弹药、背包、个人冷却等隐私状态 | 条件属性同步 | `DOREPLIFETIME_CONDITION(..., COND_OwnerOnly)` |
+| 玩家按键请求开火、交互、买装备 | `Server, Reliable` | 必须从玩家拥有的 Actor（Character/PC）发起 |
+| 服务器给单个玩家弹提示/伤害飘字 | `Client, Reliable` | 仅发给拥有者客户端 |
+| 爆炸粒子、枪口火花、受击音效 | `NetMulticast, Unreliable` | 内部跳过 Dedicated Server，别标 `Reliable` |
 
 ---
 
-## 属性同步（Replication）
+## 自测检查
 
-### 核心概念
+确认你能清楚回答下面 4 个问题，再进入下一节：
 
-属性同步（Replication）是 UE5 中另一种同步数据的方式。与 RPC 不同：
-
-- **RPC**：一次性事件（"开火!"、"爆炸!"）
-- **属性同步**：持续存在的状态（血量、分数、位置）
-
-当服务器上的一个被标记为 `Replicated` 的属性发生变化时，UE 引擎会自动将新值发送给所有相关客户端。
-
-### 声明同步属性
-
-```cpp
-// ===== 头文件：MyCharacter.h =====
-#pragma once
-
-#include "CoreMinimal.h"
-#include "GameFramework/Character.h"
-#include "MyCharacter.generated.h"
-
-UCLASS()
-class MYGAME_API AMyCharacter : public ACharacter
-{
-    GENERATED_BODY()
-
-public:
-    // ============================================
-    // 属性同步的三种声明方式
-    // ============================================
-
-    // 方式1：简单同步（只同步值，客户端收到后不做额外处理）
-    // 引擎自动同步，客户端直接使用新值
-    UPROPERTY(Replicated)
-    float Health;               // 服务器修改后，自动同步到客户端
-
-    UPROPERTY(Replicated)
-    int32 Score;                // 分数
-
-    UPROPERTY(Replicated)
-    bool bIsAlive;              // 是否存活
-
-    // 方式2：带回调的同步（同步 + 客户端收到后触发回调函数）
-    // 当值在客户端上更新时，自动调用指定的回调函数
-    UPROPERTY(ReplicatedUsing = OnRep_Armor)  // ← 变化时调用 OnRep_Armor()
-    float Armor;
-
-    UPROPERTY(ReplicatedUsing = OnRep_Ammo)
-    int32 Ammo;
-
-    UPROPERTY(ReplicatedUsing = OnRep_WeaponType)
-    int32 CurrentWeaponType;
-
-    // 方式3：条件同步（只在特定条件下同步）
-    UPROPERTY(Replicated)
-    FString PlayerName;  // 玩家名字 — 同步给所有人
-
-    // ============================================
-    // OnRep 回调函数声明
-    // ============================================
-
-    UFUNCTION()
-    void OnRep_Armor();          // 当 Armor 在客户端上更新时调用
-
-    UFUNCTION()
-    void OnRep_Ammo();           // 当 Ammo 在客户端上更新时调用
-
-    UFUNCTION()
-    void OnRep_WeaponType();     // 当 CurrentWeaponType 在客户端上更新时调用
-
-    // ============================================
-    // 必须覆写的复制生命周期函数
-    // ============================================
-
-    virtual void GetLifetimeReplicatedProps(
-        TArray<FLifetimeProperty>& OutLifetimeProps
-    ) const override;
-
-private:
-    float MaxHealth = 100.0f;
-    float MaxArmor = 50.0f;
-    int32 MaxAmmo = 300;
-};
-```
-
-### GetLifetimeReplicatedProps — 注册需要同步的属性
-
-```cpp
-// ===== 实现文件：MyCharacter.cpp =====
-#include "MyCharacter.h"
-#include "Net/UnrealNetwork.h"       // ← 必须包含这个头文件！否则 DOREPLIFETIME 宏无法使用
-
-// ============================================
-// GetLifetimeReplicatedProps
-// 这个函数告诉 UE 引擎："这些属性需要通过网络同步"
-// UE 引擎在 Actor 第一次被复制时调用一次
-// ============================================
-void AMyCharacter::GetLifetimeReplicatedProps(
-    TArray<FLifetimeProperty>& OutLifetimeProps   // 输出的属性数组
-) const
-{
-    // ★ 必须调用 Super，确保父类的同步属性也注册了
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-    // ============================================
-    // DOREPLIFETIME — 无条件同步给所有相关客户端
-    // ============================================
-    // 参数1：类名
-    // 参数2：属性名
-    // 效果：只要服务器上的值改变，就会同步给所有需要知道这个值的客户端
-
-    DOREPLIFETIME(AMyCharacter, Health);     // 血量 — 所有人需要看到（血条）
-    DOREPLIFETIME(AMyCharacter, Score);      // 分数 — 所有人需要看到（计分板）
-    DOREPLIFETIME(AMyCharacter, bIsAlive);   // 存活状态
-    DOREPLIFETIME(AMyCharacter, PlayerName); // 玩家名字 — 显示在头顶
-
-    // 带 ReplicatedUsing 的属性也是用 DOREPLIFETIME 注册
-    // 引擎会自动检测 UPROPERTY 中的 ReplicatedUsing 并调用回调
-    DOREPLIFETIME(AMyCharacter, Armor);
-    DOREPLIFETIME(AMyCharacter, Ammo);
-    DOREPLIFETIME(AMyCharacter, CurrentWeaponType);
-
-    // ============================================
-    // DOREPLIFETIME_CONDITION — 有条件地同步
-    // ============================================
-    // 使用情况：某个属性不需要同步给所有客户端
-
-    // 示例：如果有一个"任务进度"属性，只对拥有者可见
-    // DOREPLIFETIME_CONDITION(AMyCharacter, QuestProgress, COND_OwnerOnly);
-}
-```
-
----
-
-## 复制条件
-
-### 所有可用的复制条件
-
-```cpp
-// 引擎定义的复制条件枚举
-enum ELifetimeCondition
-{
-    // ============================================
-    // 无条件复制（默认）
-    // ============================================
-    COND_None,              // 无条件复制给所有相关客户端（DOREPLIFETIME 的默认行为）
-
-    // ============================================
-    // 初始阶段条件
-    // ============================================
-    COND_InitialOnly,       // 只在 Actor 第一次出现时复制一次
-                            // 之后的值变化不复制
-                            // 用途：初始装备、出生点位置
-
-    // ============================================
-    // 拥有者相关条件
-    // ============================================
-    COND_OwnerOnly,         // 只同步给"拥有者客户端"
-                            // 用途：任务进度、背包内容、弹药（自己知道就行）
-
-    COND_SkipOwner,         // 同步给"除了拥有者之外的所有客户端"
-                            // 用途：在某些情况下减少带宽（拥有者可能通过其他方式知道）
-
-    // ============================================
-    // 模拟代理条件
-    // ============================================
-    COND_SimulatedOnly,     // 只同步给 SimulatedProxy（别人的Pawn）
-                            // 用途：外观相关（自己不需要通过复制来知道自己长什么样）
-
-    COND_AutonomousOnly,    // 只同步给 AutonomousProxy（拥有者的Pawn）
-                            // 用途：UI 数据（比如弹药数，别人不需要知道你的弹药）
-
-    // ============================================
-    // 自定义条件
-    // ============================================
-    COND_Custom,            // 通过自定义函数决定是否复制
-                            // 需要覆写 IsNetRelevantFor() 或使用自定义条件
-};
-```
-
-### 复制条件的实际用法
-
-```cpp
-void AMyCharacter::GetLifetimeReplicatedProps(
-    TArray<FLifetimeProperty>& OutLifetimeProps
-) const
-{
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-    // 示例1：血量 — 所有人都需要看到（血条、击杀判定）
-    DOREPLIFETIME(AMyCharacter, Health);  // 等同于 COND_None
-
-    // 示例2：弹药 — 只有自己需要知道（别人不需要看到你的子弹数量）
-    DOREPLIFETIME_CONDITION(AMyCharacter, Ammo, COND_OwnerOnly);
-
-    // 示例3：皮肤/外观 — 自己不需要（知道自己长什么样），但别人需要看到
-    // （实际上外观通常用 COND_SimulatedOnly 或 COND_SkipOwner）
-    DOREPLIFETIME_CONDITION(AMyCharacter, CharacterSkinID, COND_SkipOwner);
-
-    // 示例4：只在初始时复制一次 — 玩家名字创建后不会改变
-    DOREPLIFETIME_CONDITION(AMyCharacter, PlayerName, COND_InitialOnly);
-
-    // 示例5：背包物品 — 只有拥有者需要知道
-    // DOREPLIFETIME_CONDITION(AMyCharacter, InventoryItems, COND_OwnerOnly);
-}
-
-// ❌ 错误：把不需要同步的属性也注册
-void AMyCharacter::BadGetLifetimeReplicatedProps(
-    TArray<FLifetimeProperty>& OutLifetimeProps
-) const
-{
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-    // ❌ 错误：UI 组件指针不需要同步（UI 只存在于本地）
-    // DOREPLIFETIME(AMyCharacter, HealthBarWidget);  // 错！指针不能这样同步
-
-    // ❌ 错误：纯本地的缓存变量不需要同步
-    // DOREPLIFETIME(AMyCharacter, CachedInputVector);  // 错！这是本地输入
-}
-```
-
----
-
-## OnRep 回调函数
-
-### 核心概念
-
-`OnRep` 回调是当**客户端**收到服务器同步过来的新值时自动调用的函数。它让你在属性更新时执行额外的逻辑。
-
-```
-服务器修改Health → 引擎检测到变化 → 发送新值到客户端
-                                       ↓
-                                   客户端收到新值
-                                       ↓
-                                   自动调用 OnRep_Health()
-                                       ↓
-                        在 OnRep_Health() 中更新血条UI、播放受击动画
-```
-
-### 完整代码示例
-
-```cpp
-// ===== 头文件：MyCharacter.h =====
-UCLASS()
-class MYGAME_API AMyCharacter : public ACharacter
-{
-    GENERATED_BODY()
-
-public:
-    // 带 OnRep 的同步属性
-    UPROPERTY(ReplicatedUsing = OnRep_Health)
-    float Health;
-
-    UPROPERTY(ReplicatedUsing = OnRep_Armor)
-    float Armor;
-
-    UPROPERTY(ReplicatedUsing = OnRep_Ammo)
-    int32 Ammo;
-
-    UPROPERTY(ReplicatedUsing = OnRep_WeaponType)
-    int32 CurrentWeaponType;
-
-    // OnRep 回调函数
-    UFUNCTION()
-    void OnRep_Health();
-
-    UFUNCTION()
-    void OnRep_Armor();
-
-    UFUNCTION()
-    void OnRep_Ammo();
-
-    UFUNCTION()
-    void OnRep_WeaponType();
-
-    virtual void GetLifetimeReplicatedProps(
-        TArray<FLifetimeProperty>& OutLifetimeProps
-    ) const override;
-
-private:
-    // 客户端本地的 UI 更新函数
-    void UpdateHealthUI();
-    void UpdateArmorUI();
-    void UpdateAmmoUI();
-    void PlayHitReactionAnimation();
-};
-```
-
-```cpp
-// ===== 实现文件：MyCharacter.cpp =====
-
-// 修改血量（只在服务器上调用）
-void AMyCharacter::ServerModifyHealth(float Delta)
-{
-    if (!HasAuthority()) return;  // 双重保险：确保在服务器
-
-    Health = FMath::Clamp(Health + Delta, 0.0f, MaxHealth);
-    // ↑ 修改 Health 后，引擎自动检测到变化
-    // 然后自动把新值同步给客户端
-    // 客户端收到后自动调用 OnRep_Health()
-}
-
-// ============================================
-// OnRep_Health — 客户端收到血量更新
-// ============================================
-void AMyCharacter::OnRep_Health()
-{
-    // 💡 这个函数在客户端上被自动调用
-    // 调用时机：客户端收到服务器发来的 Health 新值后
-
-    // ===== 步骤1：更新血条 UI =====
-    UpdateHealthUI();
-
-    // ===== 步骤2：根据血量变化播放相应效果 =====
-    if (Health <= 0)
-    {
-        // 角色死亡
-        PlayDeathAnimation();
-        // 禁用输入
-        // DisableInput(nullptr);
-    }
-    else if (Health < 30.0f)
-    {
-        // 低血量警告（屏幕边缘闪烁红色）
-        // ShowLowHealthWarning();
-        PlayHitReactionAnimation();
-    }
-
-    // ===== 步骤3：记录日志 =====
-    UE_LOG(LogTemp, Log, TEXT("客户端：血量更新为 %f"), Health);
-}
-
-// ============================================
-// OnRep_Armor — 客户端收到护甲更新
-// ============================================
-void AMyCharacter::OnRep_Armor()
-{
-    UpdateArmorUI();
-    UE_LOG(LogTemp, Log, TEXT("客户端：护甲更新为 %f"), Armor);
-}
-
-// ============================================
-// OnRep_Ammo — 客户端收到弹药更新
-// ============================================
-void AMyCharacter::OnRep_Ammo()
-{
-    UpdateAmmoUI();
-
-    // 弹药不足时播放提示音效
-    if (Ammo <= 5 && Ammo > 0)
-    {
-        // PlayLowAmmoSound();
-        UE_LOG(LogTemp, Warning, TEXT("客户端：弹药不足！剩余 %d"), Ammo);
-    }
-    else if (Ammo == 0)
-    {
-        // PlayOutOfAmmoSound();
-        UE_LOG(LogTemp, Warning, TEXT("客户端：弹药耗尽！"));
-    }
-}
-
-// ============================================
-// OnRep_WeaponType — 客户端收到武器切换
-// ============================================
-void AMyCharacter::OnRep_WeaponType()
-{
-    // 切换武器模型和动画
-    // SwitchToWeapon(CurrentWeaponType);
-    // UpdateCrosshair(CurrentWeaponType);
-    UE_LOG(LogTemp, Log, TEXT("客户端：切换武器到类型 %d"), CurrentWeaponType);
-}
-
-/// ============================================
-// 辅助 UI 更新函数（客户端本地）
-/// ============================================
-
-void AMyCharacter::UpdateHealthUI()
-{
-    // 注意：UI 代码只在客户端运行
-    // 伪代码：
-    // float HealthPercent = Health / MaxHealth;
-    // HealthBarWidget->SetPercent(HealthPercent);
-    // HealthTextWidget->SetText(FString::Printf(TEXT("%.0f"), Health));
-}
-
-void AMyCharacter::UpdateArmorUI()
-{
-    // 伪代码：ArmorBarWidget->SetPercent(Armor / MaxArmor);
-}
-
-void AMyCharacter::UpdateAmmoUI()
-{
-    // 伪代码：AmmoTextWidget->SetText(FString::Printf(TEXT("%d"), Ammo));
-}
-
-void AMyCharacter::PlayHitReactionAnimation()
-{
-    // 播放受击动画（客户端本地播放）
-    // PlayAnimMontage(HitReactionMontage);
-}
-```
-
-### OnRep 的关键注意事项
-
-```cpp
-// ✅ 正确做法：OnRep 中只做客户端UI和表现层逻辑
-void AMyCharacter::OnRep_Health()
-{
-    // ✅ 更新血条 UI
-    UpdateHealthUI();
-
-    // ✅ 播放受击动画
-    PlayHitReactionAnimation();
-
-    // ✅ 播放受击音效
-    // PlayHitSound();
-
-    // ✅ 根据血量切换材质（比如变得更红）
-    // UpdateDamageMaterial();
-
-    // ❌ 不要在这里修改其他同步属性！会导致死循环或数据不一致
-    // Armor -= 10;   ← 错误！在客户端修改同步属性会被服务器覆盖
-}
-
-// ✅ 正确做法：OnRep 中区分初始化和更新
-void AMyCharacter::OnRep_Ammo()
-{
-    // 在某些情况下，OnRep 在 Actor 初始化时也会被调用
-    // 如果你需要区分"初次同步"和"后续更新"，可以这样判断：
-
-    static bool bFirstTime = true;  // 注意：这只是一个简单的示例，
-                                     // 复杂场景可能需要更精确的判断方式
-    if (bFirstTime)
-    {
-        // 第一次收到同步数据 — 初始化 UI
-        UpdateAmmoUI();
-        bFirstTime = false;
-    }
-    else
-    {
-        // 后续更新 — 播放弹药变化的动画
-        UpdateAmmoUI();
-        // PlayAmmoChangedAnimation();
-    }
-}
-```
-
----
-
-## RPC 与属性同步的对比总结
-
-### 什么时候用什么？
-
-```cpp
-// ============================================
-// 使用 Server RPC 的场景：
-// ============================================
-// - 客户端请求执行一次性操作
-// - 需要传递参数（执行位置、目标等）
-// - 操作失败不需要特殊处理（开火请求被拒绝，不影响客户端状态）
-
-// 示例：
-UFUNCTION(Server, Reliable)
-void ServerFireWeapon();                  // 开火
-UFUNCTION(Server, Reliable)
-void ServerInteractWithObject(AActor* Obj); // 交互
-UFUNCTION(Server, Reliable)
-void ServerCastAbility(int32 AbilityID);  // 施放技能
-
-// ============================================
-// 使用属性同步的场景：
-// ============================================
-// - 持续存在的状态（血量、分数、位置）
-// - 新加入的玩家也需要知道当前状态
-// - 需要自动同步，不需要手动调用
-
-// 示例：
-UPROPERTY(Replicated)
-float Health;                             // 血量 — 持续状态
-UPROPERTY(Replicated)
-int32 TeamID;                             // 队伍 — 加入后需要知道
-UPROPERTY(ReplicatedUsing = OnRep_Score)
-int32 Score;                              // 分数 — 持续状态 + UI 更新
-
-// ============================================
-// 使用 Client RPC 的场景：
-// ============================================
-// - 服务器需要通知特定客户端
-// - 一次性事件，不需要持久化
-// - UI 提示、警告、特效
-
-// 示例：
-UFUNCTION(Client, Reliable)
-void ClientShowMessage(const FString& Msg);  // 显示消息
-UFUNCTION(Client, Reliable)
-void ClientShowDamageNumber(float Damage);   // 伤害数字
-
-// ============================================
-// 使用 NetMulticast RPC 的场景：
-// ============================================
-// - 所有客户端都需要看到的一次性事件
-// - 视觉效果、音效
-// - 不需要持久化状态
-
-// 示例：
-UFUNCTION(NetMulticast, Reliable)
-void MulticastPlayExplosion(FVector Loc);    // 爆炸特效
-UFUNCTION(NetMulticast, Reliable)
-void MulticastAnnounceKill(ACharacter* K, ACharacter* V); // 击杀广播
-```
-
-### 对比表
-
-| 特性     | RPC                 | 属性同步                 |
-| -------- | ------------------- | ------------------------ |
-| 本质     | 函数调用            | 变量同步                 |
-| 频率     | 一次性事件          | 持续性状态               |
-| 新客户端 | 看不到历史 RPC 调用 | 能看到当前（最新）属性值 |
-| 自动性   | 手动调用            | 服务器修改后自动同步     |
-| 参数传递 | ✅ 可以传递复杂参数 | 只能同步属性值           |
-| 典型用途 | 开火、跳跃、交互    | 血量、分数、位置、队伍   |
-
----
-
-## 小结与检查清单
-
-在本章中，你学到了：
-
-1. **三种 RPC 类型**：Server（客户端→服务器）、Client（服务器→拥有者客户端）、NetMulticast（服务器→服务器和相关客户端）。
-2. **Server RPC 的 \_Implementation 和 \_Validate**：`_Implementation` 是实际逻辑；只有声明了 `WithValidation` 时才需要 `_Validate`。
-3. **Reliable vs Unreliable**：重要事件用 Reliable，高频更新用 Unreliable。
-4. **属性同步**：`UPROPERTY(Replicated)` 和 `UPROPERTY(ReplicatedUsing=OnRep_Xxx)`。
-5. **DOREPLIFETIME 和 DOREPLIFETIME_CONDITION**：注册同步属性，可选条件。
-6. **OnRep 回调**：客户端收到同步数据后自动调用的函数。
-7. **复制条件**：COND_OwnerOnly、COND_SkipOwner、COND_InitialOnly 等。
-
-### 完成检查清单
-
-请逐项确认你已经理解：
-
-- [ ] 我能用自己的话解释 Server RPC、Client RPC、NetMulticast RPC 的区别。
-- [ ] 我知道 Server RPC 的 `_Implementation` 在服务器执行，`WithValidation` 对应的 `_Validate` 用于参数验证。
-- [ ] 我知道 Client RPC 只在"拥有者客户端"上执行。
-- [ ] 我知道 NetMulticast RPC 只能从服务器调用。
-- [ ] 我能说出 Reliable 和 Unreliable 各自的适用场景和原因。
-- [ ] 我知道 `UPROPERTY(Replicated)` 的声明方法。
-- [ ] 我知道 `UPROPERTY(ReplicatedUsing = OnRep_Xxx)` 的用法和 OnRep 回调的作用。
-- [ ] 我知道 `GetLifetimeReplicatedProps` 中如何使用 `DOREPLIFETIME` 和 `DOREPLIFETIME_CONDITION`。
-- [ ] 我能区分什么时候用 RPC，什么时候用属性同步。
-- [ ] 我知道 `COND_OwnerOnly`、`COND_SkipOwner`、`COND_InitialOnly` 的含义。
-
-如果你能全部打勾，你已经掌握了 UE5 的 RPC 和属性同步机制。接下来进入服务器权威与网络预测。
+- [ ] 为什么角色死亡状态应该用同步属性（如 `Health <= 0` 或 `bIsDead`）驱动，而不能只靠一次 `NetMulticast` 播放死亡动画？
+- [ ] 客户端直接调用场景中一个公共宝箱的 `ServerOpen()` 为什么没反应？正确架构是什么？
+- [ ] `ServerFire_Validate()` 返回 `false` 会发生什么？“判断弹药够不够”应该写在 `_Validate()` 还是 `_Implementation()`？
+- [ ] 为什么在 Listen Server 里测试时，客户端血条正常更新，但房主自己的血条死活不动？怎么修？
