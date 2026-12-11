@@ -170,6 +170,15 @@ public:
 };
 ```
 
+**纯蓝图类如何添加并实现这个 C++ 接口？**（精确面板路径）：
+
+1. 打开目标蓝图（如纯蓝图 Actor `BP_LootChest`），点击顶部工具栏的 **`Class Settings`**。
+2. 在右侧 **Details** 面板找到 **`Interfaces → Implemented Interfaces`**，点击 **`Add`**，搜索并选择 **`InteractableInterface`**。
+3. 点击左上角 **`Compile`**（必须编译一次，接口方法才会刷新进左侧列表）。
+4. 展开左侧 **`My Blueprint → Interfaces`** 栏，可以看到刚接入的接口方法：
+   - 无返回值的方法（如 `Interact`）：右键选择 **`Implement Event`**（或直接双击），编辑器会在 Event Graph 自动生成红色的 `Event Interact` 节点；
+   - 有返回值的方法（如 `GetInteractPrompt`）：右键选择 **`Implement Function`**（或直接双击），会打开独立的函数图表供你填写返回值。
+
 ### 3.2 头号大坑：为什么 `Cast<IInteractableInterface>(Actor)` 会返回 `nullptr`？
 
 这是几乎所有 UE C++ 初学者都会踩一次的血坑：

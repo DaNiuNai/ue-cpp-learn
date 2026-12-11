@@ -143,7 +143,13 @@ void UMyHUDWidget::PlayDamageFlash()
 | **`meta = (BindWidgetOptional)`** | 编译通过，运行时为 `nullptr` | C++ 使用前必须 `IsValid()` 判空 |
 | **`Transient, meta = (BindWidgetAnim)`** | **蓝图编译直接报错** | **漏掉 `Transient` 也会直接编译报错**（动画绑定指针由运行时注入，禁止被序列化） |
 
-> **编辑器装配步骤**：在 Content Browser 右键 → `User Interface → Widget Blueprint`，创建 `WBP_MyHUD` 时直接选择 `MyHUDWidget` 作为父类（如果已创建好蓝图，打开后切到右上角 `Graph` → 工具栏 `Class Settings` → 右侧 `Parent Class` 改为 `MyHUDWidget`）。回到 `Designer` 拖入控件并按 C++ 变量名重命名，点击 `Compile`，零报错即绑定成功。
+### 编辑器实操：创建 C++ 驱动 Widget Blueprint 的必做 5 步
+
+1. **创建资产并指定 C++ 父类**：在 **Content Drawer** 空白处右键 → **`User Interface → Widget Blueprint`**，弹窗里直接搜索你写好的 C++ `UUserWidget` 子类（如 `MyHUDWidget`）作为父类创建 `WBP_MyHUD`；如果之前已用默认 `UserWidget` 建好，打开后点右上角 **`Graph` → 顶部工具栏 `Class Settings` → 右侧 `Parent Class`** 切换为你的 C++ 基类。
+2. **分清右上角两个核心视图**：**`Designer`**（所见即所得的拖放排版界面）与 **`Graph`**（蓝图事件逻辑界面），日常调排版与绑定控件全在 `Designer` 里完成。
+3. **拖入控件并精确重命名**：从左侧 **`Palette`** 面板拖入 `Progress Bar` / `Text`（对应 C++ `UTextBlock`） / `Button` 到画布，然后在左下 **`Hierarchy`** 面板选中它，按 `F2` **重命名为与 C++ `BindWidget` 变量名一字不差的名字**（如 `HealthBar`、`HealthText`），并顺手核对右侧 `Details` 顶部 **`Is Variable`** 勾选状态（`BindWidget` 依赖它暴露给变量绑定）。
+4. **绑定 UI 动画（如用到 `BindWidgetAnim`）**：点左下角 **`Animations`** 面板（若界面上看不到，从顶部菜单 **`Window → Animations`** 打开）→ 点 **`+ Animation`** 新建动画并命名为与 C++ 一致（如 `DamageFlashAnim`）→ 选中该动画，在右侧 **`Timeline`** 点 `+ Track` 选中目标控件并添加属性轨道（如 `Render Opacity`）打关键帧。
+5. **编译验收并保存**：点击左上角 **`Compile`**——出现**绿色对勾**代表所有 `BindWidget` / `BindWidgetAnim` 全部匹配成功；若报**红错**，通常是控件名拼写差一个字母、控件类型不匹配或漏写 `Transient`。确认绿勾后点 **`Save`**。
 
 ---
 

@@ -8,7 +8,7 @@ Enhanced Input 把输入配置拆成了两个独立的数据资产：**`UInputAc
 
 ## 1. InputAction 与四种 ValueType
 
-在 Content Browser 中右键 → `Input → Input Action` 创建资产，工程惯例以 **`IA_`** 开头（如 `IA_Move`、`IA_Jump`）。
+在底部 **Content Drawer（内容浏览器）** 空白处右键 → **`Input → Input Action`** 创建资产，工程惯例以 **`IA_`** 开头（如 `IA_Move`、`IA_Jump`）。
 
 `UInputAction` 最核心的属性是 **`Value Type`**，它决定了 C++ 回调里能从 `FInputActionValue` 取出的数值维度：
 
@@ -39,7 +39,15 @@ Enhanced Input 把输入配置拆成了两个独立的数据资产：**`UInputAc
 
 ## 2. Modifiers 实战与执行顺序坑
 
-在 Content Browser 中右键 → `Input → Input Mapping Context` 创建映射上下文，惯例以 **`IMC_`** 开头（如 `IMC_Default`、`IMC_Vehicle`）。
+在 **Content Drawer** 空白处右键 → **`Input → Input Mapping Context`** 创建映射上下文，惯例以 **`IMC_`** 开头（如 `IMC_Default`、`IMC_Vehicle`）。
+
+### 编辑器实操：在 `IMC` 面板里配出 WASD
+
+双击打开刚建好的 `IMC_Default`，按以下 3 步完成按键绑定与修饰器挂载：
+
+1. 点击 **`Mappings`** 右侧的 **`+`** 号新增一条映射，在下拉框里选中 **`IA_Move`**。
+2. 展开 `IA_Move` 下方的键位列表，连续点右侧 **`+`** 号添加 4 个键位槽并设为 **`D` / `A` / `W` / `S`**（偷懒技巧：点键位下拉框左侧的**小键盘图标**，直接在真实键盘上按一下对应按键即可自动录入，不用手动翻列表）。
+3. 分别展开 `A`、`W`、`S` 单个按键下方的 **`Modifiers`**，点 **`+`** 号按顺序添加 **`Swizzle Input Axis Values`** 与 **`Negate`**（具体顺序见下表）。
 
 ### 为什么键盘 WASD 必须用 Modifiers？
 

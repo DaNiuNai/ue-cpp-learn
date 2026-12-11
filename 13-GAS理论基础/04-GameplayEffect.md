@@ -169,7 +169,7 @@ void RemoveEquipmentBuff(UAbilitySystemComponent* TargetASC)
 | GE 持续期间临时阻止某些技能激活 | 需曲线靠 Tag 绕行 | **`Block Abilities with Tags`**（`UBlockAbilityTagsGameplayEffectComponent`） |
 | GE 持续期间临时授予目标某个技能 | `GrantedAbilities` | **`Abilities`**（`UAbilitiesGameplayEffectComponent`） |
 
-> **实战小技巧**：添加 `Target Tags` 组件后，里面有 `Added`、`Removed`、`CombinedTags` 三个框——把要赋予的标签填进 **`Added`** 即可（`CombinedTags` 是引擎自动汇总父类和子类的只读预览）。
+> **实战小技巧**：添加 **`Target Tags Gameplay Effect Component`** 后，展开 **`Add to Target`** 可以看到 `Added`、`Removed`、`CombinedTags` 三个框——把要赋予目标的状态/冷却标签填进 **`Added`** 即可（`CombinedTags` 是引擎自动汇总父类和子类的只读预览）。
 
 ---
 
@@ -184,6 +184,19 @@ void RemoveEquipmentBuff(UAbilitySystemComponent* TargetASC)
    - **`UGameplayCueNotify_Static`**（对应 `Execute`）：一次性瞬发表现（火球爆炸火花、受击音效），不生成 Actor，开销极低。适合挂在 `Instant` GE 或 `Periodic` GE 的周期触发上，也可直接由代码调 `ASC->ExecuteGameplayCue(...)`。
    - **`AGameplayCueNotify_Actor`**（对应 `OnActive` / `WhileActive` / `OnRemove`）：持续存在的可视化对象（人物周身燃烧特效、头顶眩晕星星），GE 挂上时自动生成，GE 移除时自动销毁。适合挂在 `Duration` / `Infinite` GE 上。
 3. **自动跨网同步且省带宽**：服务器只管把 GE 施加给目标（或在 GE 的 `Display → Gameplay Cues` 里填好 Cue 标签），GAS 会自动走极轻量的 Cue 同步通道通知所有相关客户端播放表现，Dedicated Server 默认跳过视觉渲染；**严禁在 GameplayCue 里写扣血、加状态等核心游戏逻辑**（Cue 可能因为网络丢包或相关性裁剪被跳过）。
+
+---
+
+## 7. 编辑器实操：从零创建与配置一个 GE 蓝图（UE 5.4/5.5+）
+
+首次在编辑器里新建 `GameplayEffect` 时，新手最容易发懵——**打开后既没有 3D 视口，也没有 EventGraph 节点画布，只有右侧一片空白的 `Class Defaults`（Details）面板**。别慌，这正是 GE“纯数据配方”的正常形态，按下面 4 步填写即可：
+
+1. **创建 GE 蓝图资产**：在 Content Drawer 目标目录右键 → **`Blueprint Class`** → 展开下方折叠的 **`All Classes`** 搜索 **`GameplayEffect`**（它不在常用父类列表里）→ 点击 `Select` 创建蓝图（如 `GE_Fireball_Cooldown`）。
+2. **设置持续策略**：双击打开后，在右侧 Details 面板找到 **`Duration → Duration Policy`**，按需选择 `Instant`、`Has Duration` 或 `Infinite`（选 `Has Duration` 时在紧下方的 `Duration Magnitude` 填写秒数）。
+3. **配置属性修改**：展开 **`Gameplay Effect → Modifiers`** 点击 **`+`** 号新增修改器，依次选定目标 **`Attribute`**、运算方式 **`Modifier Op`**（如 `Add`、`Multiply`、`Override`）以及 **`Modifier Magnitude`**。
+4. **挂标签与加表现（UE 5.4/5.5+ 新版路径）**：
+   - **给目标挂冷却/状态标签**：往下拉找到 **`Components`** 数组点击 **`+`** 号 → 选择 **`Target Tags Gameplay Effect Component`** → 展开 **`Add to Target`** → 在 **`Added`** 中选入目标 Tag（如 `Cooldown.Ability.Fireball` 或 `State.Debuff.Stun`）。
+   - **附带受击粒子或音效**：展开 **`Display → Gameplay Cues`** 点击 **`+`** 号，在 `Gameplay Cue Tags` 中选入 `GameplayCue.xxx` 标签。
 
 ---
 

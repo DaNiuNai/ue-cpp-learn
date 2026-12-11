@@ -142,6 +142,9 @@ ATurretActor::ATurretActor()
 }
 ```
 
+> **什么是 `Socket`（插槽），在哪里新建？**
+> Socket 是钉在静态网格体或骨骼网格体资产上的**命名挂点**（自带相对位置与朝向，如枪口、角色右手、炮管前端），让代码或组件按名字直接吸附，无需硬算偏移坐标。新建步骤：在 Content Drawer 中**双击打开静态网格体（Static Mesh）资产** → 顶部菜单 **`Window → Socket Manager`** → 点击 **`Create Socket`** 并命名为 `MuzzleSocket` → 在 3D 视口中把它拖到炮口尖端（红轴 `+X` 对准开火方向）→ 按 `Ctrl + S` 保存资产（若是骨骼网格体，则在左侧 `Skeleton Tree` 右键目标骨骼选 **`Add Socket`**）。
+
 ### 构造期挂载的 3 条硬规矩
 
 ```cpp

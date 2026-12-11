@@ -94,6 +94,13 @@ void AEnemyAIController::OnPossess(APawn* InPawn)
 
 > 在 `UBlackboardComponent` 中，传了不存在的 Key 名并不会让编辑器直接 Assert 崩溃，而是会静默失败并返回默认值（`nullptr`/`false`/`0`），排查起来非常隐蔽——因此下一节在自定义 Task/Service 中我们会改用 `FBlackboardKeySelector` 彻底杜绝硬编码键名。
 
+### 编辑器实操：创建 Blackboard、Behavior Tree 与联调
+
+1. **创建黑板（`Blackboard`）**：在 **Content Drawer** 空白处右键 → **`Artificial Intelligence → Blackboard`**；双击打开后点左上角 **`New Key`** 添加 `Object` / `Vector` / `Bool` 键。**避坑必改**：选 `Object` 键（如 `TargetActor`）时，务必在右侧展开 **`Key Type → Base Class`** 改成 **`Actor`**！否则行为树的 `Move To` 和 C++ `FBlackboardKeySelector` 都过滤不到这个键。
+2. **创建行为树（`Behavior Tree`）**：Content Drawer 右键 → **`Artificial Intelligence → Behavior Tree`**，双击打开后在右侧 Details 面板确认 **`Blackboard Asset`** 已选上刚建好的黑板。
+3. **节点连线与挂条件/服务**：从顶部 **`Root`** 节点底边往下拖拽，松手选择 `Selector` / `Sequence` 或你的自定义 `Task`；需要挂条件或定时服务时，直接**右键对应 Composite（`Selector`/`Sequence`）节点 → `Add Decorator...` / `Add Service...`**。
+4. **运行时实时透视 AI 状态**：点 Play 运行后，把准星对准 AI 并按键盘 **`'`（单引号 / 撇号键）** 打开 **Gameplay Debugger**，按小键盘 **`0`～`4`** 可随时开关 NavMesh / AI / 行为树与黑板值 / 感知视野（绿/红扇形与标记）调试视图。
+
 ---
 
 ## 4. `UAIPerceptionComponent` 视觉感知实战
@@ -254,9 +261,9 @@ void AEnemyAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulu
 
 编辑器配置只需 3 步：
 
-1. 在编辑器顶部工具栏点击 **快速添加（`+`）→ Volumes → Nav Mesh Bounds Volume**，拖入关卡。
-2. 调整它的位置与 **Scale（缩放）**，确保完全包住地面和 AI 需要活动的所有区域。
-3. 在 3D 视口中按下快捷键 **`P` 键**，开启导航网格预览——地面上会铺满一层**绿色网格**，代表 AI 可以正常寻路行走的区域（障碍物周围会自动挖空）。
+1. 点击视口上方工具栏的 **`+`（Quickly Add to the Project）→ `Volumes → NavMeshBoundsVolume`**，拖进关卡。
+2. 选中体积框后按 **`R`** 键切换到缩放模式，拉大盒子使其**完全包裹地面和障碍物**（需要平移可按 `W` 键）。
+3. 在 3D 视口中按下键盘 **`P`** 键，地面亮起**绿色区域**即代表 AI 可以正常寻路行走（障碍物周围会自动挖空；再按一次 **`P`** 可隐藏显示）。
 
 > **排查技巧**：如果按 `P` 键没看到绿色，检查：① Volume 的 Z 轴高度是否完全包裹了地面（不要只贴在地面上方）；② 地面静态网格是否有碰撞；③ 如果关卡有可移动的门或动态障碍物，在 **Edit → Project Settings → Engine → Navigation Mesh → Runtime → Runtime Generation** 改为 `Dynamic`（动态实时重建，否则默认静态烘焙不会响应物体移动）。
 

@@ -234,6 +234,8 @@ void AMyElevator::StopMoving()
 
 ## 4. Transform 常用操作与 Sweep 避坑
 
+在 UE5 里，一个物体在三维空间中的完整姿态叫 **`Transform`（`FTransform`）**，它是三个属性的合体：**Location（位置 `FVector`）+ Rotation（旋转 `FRotator` / 四元数 `FQuat`）+ Scale（缩放 `FVector`）**。
+
 UE5 使用**左手坐标系**，长度单位默认是**厘米（`100.0f = 1 米`）**：
 
 - `X` 轴：前方（`GetActorForwardVector()`）
@@ -264,9 +266,14 @@ void AMyMover::MoveForward(float DeltaTime)
 }
 ```
 
-### `AddActorLocalOffset` vs `AddActorWorldOffset`
+### `AddActorLocalOffset` vs `AddActorWorldOffset`（世界坐标系 vs 局部坐标系）
 
 这两个偏移函数非常容易混用，本质区别在于**参考坐标系不同**：
+
+- **World Space（世界坐标系）**：以整个关卡固定不变的原点 `(0, 0, 0)` 和全局 X/Y/Z 轴为基准，不管物体怎么转身，世界 `+X` 永远指向同一个方向。
+- **Local / Relative Space（局部 / 相对坐标系）**：以 Actor 自身当前朝向（或某个组件的父组件原点）为基准，物体转了 90°，它自己的局部 `+X`（前方）也会跟着转 90°。
+
+> **编辑器直观验证**：在关卡视口选中任意物体后，点击视口右上角工具栏的**地球 / 立方体坐标轴切换按钮**（快捷键 **`Ctrl + ~`**），就可以在 World（世界坐标轴）和 Local（局部坐标轴）之间来回切换，旋转物体后再看红绿蓝三根箭头方向的变化一目了然。
 
 ```cpp
 // 沿 Actor 自身朝向（局部空间）前进 50cm：Actor 转向哪，就往哪走

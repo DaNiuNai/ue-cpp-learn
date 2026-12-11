@@ -132,7 +132,7 @@ void UMyLabeledButton::NativePreConstruct(bool IsDesignTime)
 
 ### 不要无脑万物套 `CanvasPanel`
 
-新手打开 Widget Blueprint 最常犯的布局毛病，是**每个子 Widget、每个按钮组外面都套一层 `CanvasPanel`**。
+在编辑器里，用来可视化拖拽排版 UI 的资产叫 **Widget Blueprint（控件蓝图，工程惯例以 `WBP_` 开头）**，它本质上就是 `UUserWidget` 的蓝图子类。新手打开控件蓝图最常犯的布局毛病，是**每个子 Widget、每个按钮组外面都套一层 `CanvasPanel`**。
 
 - `CanvasPanel` 是自由画布容器，每次布局都要为所有子项解算锚点（Anchors）与偏移量，布局计算成本高于其他容器。
 - UE5 新建 Widget Blueprint 时默认已经**不再自动放置根 `CanvasPanel`**，就是为了引导开发者按需选择更轻量的容器。
@@ -150,7 +150,7 @@ void UMyLabeledButton::NativePreConstruct(bool IsDesignTime)
 
 ### 锚点（Anchors）与可见性（`ESlateVisibility`）
 
-在 `CanvasPanel` 中放置 HUD 元素时，按分辨率适配需求选两种锚点之一：
+**Anchor（锚点）** 决定屏幕分辨率或宽高比改变（例如从 1080p 变成 4K 或 21:9 超宽屏）时，UI 控件跟着屏幕哪个角落贴边自适应。在 `CanvasPanel` 中放置 HUD 元素后，**选中该控件 → 右侧 `Details` 面板 → `Slot (Canvas Panel Slot) → Anchors`**，直接点开九宫格预设按需求选以下两类即可：
 - **单点锚点**（四角/中心）：子控件保持固定像素尺寸，紧贴屏幕对应角落（如小地图贴右上角，记得把 `Alignment` 设为 `(1.0, 0.0)` 让控件向右对齐不跑出屏幕）。
 - **拉伸锚点**（横向/纵向/全屏）：子控件四边距离屏幕边缘保持固定边距，随窗口宽高自动拉伸。
 
