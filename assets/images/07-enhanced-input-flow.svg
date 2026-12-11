@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720">
+  <defs>
+    <style>
+      .sans { font-family: system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif; }
+      .mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+      .title { font-size: 30px; font-weight: 800; fill: #0F172A; }
+      .subtitle { font-size: 16px; font-weight: 500; fill: #64748B; }
+      .step-t { font-size: 16.5px; font-weight: 800; fill: #0F172A; }
+      .step-s { font-size: 13px; font-weight: 500; fill: #475569; }
+      .sec-t { font-size: 19px; font-weight: 800; fill: #0F172A; }
+    </style>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#D97706"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="720" rx="18" fill="#F8FAFC"/>
+  <rect x="1" y="1" width="1198" height="718" rx="18" fill="none" stroke="#E2E8F0" stroke-width="2"/>
+
+  <!-- 标题 -->
+  <text x="600" y="52" text-anchor="middle" class="sans title">Enhanced Input 数据流与 IMC 优先级堆栈</text>
+  <text x="600" y="80" text-anchor="middle" class="sans subtitle">硬件按键如何依次经过上下文映射、修饰器换算与触发判定，最终走进 C++ 回调</text>
+
+  <!-- 上半区：5步横向数据流 -->
+  <g filter="url(#shadow)">
+    <rect x="34" y="108" width="1132" height="230" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <text x="62" y="144" class="sans sec-t" fill="#1E3A8A">输入事件处理流水线（从左到右）</text>
+
+  <!-- 5 个卡片：宽 192，间距 28，起始 x=54 -->
+  <!-- 1 -->
+  <rect x="54" y="164" width="184" height="148" rx="12" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.8"/>
+  <text x="146" y="196" text-anchor="middle" class="sans step-t">1. 硬件输入</text>
+  <text x="146" y="226" text-anchor="middle" class="sans step-s">键盘 WASD</text>
+  <text x="146" y="249" text-anchor="middle" class="sans step-s">鼠标移动 / 按键</text>
+  <text x="146" y="272" text-anchor="middle" class="sans step-s">手柄摇杆与扳机</text>
+  <line x1="238" y1="238" x2="268" y2="238" stroke="#2563EB" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <!-- 2 -->
+  <rect x="276" y="164" width="188" height="148" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.8"/>
+  <text x="370" y="196" text-anchor="middle" class="sans step-t" fill="#1E3A8A">2. IMC 映射上下文</text>
+  <text x="370" y="226" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#2563EB">InputMappingContext</text>
+  <text x="370" y="254" text-anchor="middle" class="sans step-s">把物理按键绑定到</text>
+  <text x="370" y="276" text-anchor="middle" class="sans step-s">具体的 InputAction</text>
+  <line x1="464" y1="238" x2="494" y2="238" stroke="#2563EB" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <!-- 3 -->
+  <rect x="502" y="164" width="192" height="148" rx="12" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.8"/>
+  <text x="598" y="196" text-anchor="middle" class="sans step-t" fill="#4C1D95">3. Modifiers 修饰器</text>
+  <text x="598" y="226" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#6D28D9">Swizzle / Negate</text>
+  <text x="598" y="248" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#6D28D9">DeadZone / Scalar</text>
+  <text x="598" y="280" text-anchor="middle" class="sans" font-size="12.5" font-weight="700" fill="#7C3AED">按数组顺序依次换算值</text>
+  <line x1="694" y1="238" x2="724" y2="238" stroke="#2563EB" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <!-- 4 -->
+  <rect x="732" y="164" width="192" height="148" rx="12" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.8"/>
+  <text x="828" y="196" text-anchor="middle" class="sans step-t" fill="#92400E">4. Triggers 触发器</text>
+  <text x="828" y="226" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#B45309">Pressed / Hold</text>
+  <text x="828" y="248" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#B45309">Tap / ChordedAction</text>
+  <text x="828" y="280" text-anchor="middle" class="sans" font-size="12.5" font-weight="700" fill="#B45309">判定何时激活哪种事件</text>
+  <line x1="924" y1="238" x2="954" y2="238" stroke="#2563EB" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <!-- 5 -->
+  <rect x="962" y="164" width="184" height="148" rx="12" fill="#ECFDF5" stroke="#10B981" stroke-width="2"/>
+  <text x="1054" y="196" text-anchor="middle" class="sans step-t" fill="#065F46">5. C++ 回调函数</text>
+  <text x="1054" y="224" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#047857">BindAction(...)</text>
+  <rect x="978" y="238" width="152" height="24" rx="6" fill="#DCFCE7"/>
+  <text x="1054" y="255" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#065F46">Started / Triggered</text>
+  <rect x="978" y="268" width="152" height="24" rx="6" fill="#DCFCE7"/>
+  <text x="1054" y="285" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#065F46">Completed / Canceled</text>
+
+  <!-- 下半区左卡：IMC 优先级堆栈 -->
+  <g filter="url(#shadow)">
+    <rect x="34" y="362" width="670" height="328" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <text x="62" y="400" class="sans sec-t" fill="#1E3A8A">IMC 优先级堆栈（EnhancedInputLocalPlayerSubsystem）</text>
+
+  <!-- 向上优先级箭头 -->
+  <line x1="654" y1="628" x2="654" y2="444" stroke="#D97706" stroke-width="3.2" marker-end="url(#arr-amber)"/>
+  <text x="654" y="432" text-anchor="middle" class="sans" font-size="12.5" font-weight="800" fill="#B45309">优先级</text>
+  <text x="654" y="652" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#64748B">高者优先</text>
+  <text x="654" y="668" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#64748B">拦截冲突</text>
+
+  <!-- 三层堆栈条 -->
+  <rect x="62" y="430" width="546" height="68" rx="12" fill="#FFFBEB" stroke="#F59E0B" stroke-width="2"/>
+  <rect x="78" y="446" width="112" height="36" rx="8" fill="#D97706"/>
+  <text x="134" y="469" text-anchor="middle" class="mono" font-size="13.5" font-weight="800" fill="#FFFFFF">Priority = 2</text>
+  <text x="208" y="458" class="mono" font-size="16" font-weight="800" fill="#92400E">IMC_UI（暂停 / 背包菜单）</text>
+  <text x="208" y="482" class="sans step-s">打开菜单时动态叠加，直接拦截底层移动与攻击按键</text>
+
+  <rect x="62" y="514" width="546" height="68" rx="12" fill="#ECFDF5" stroke="#10B981" stroke-width="2"/>
+  <rect x="78" y="530" width="112" height="36" rx="8" fill="#059669"/>
+  <text x="134" y="553" text-anchor="middle" class="mono" font-size="13.5" font-weight="800" fill="#FFFFFF">Priority = 1</text>
+  <text x="208" y="542" class="mono" font-size="16" font-weight="800" fill="#065F46">IMC_Vehicle（载具驾驶模式）</text>
+  <text x="208" y="566" class="sans step-s">上车时 AddMappingContext 接管 WASD，下车即 Remove</text>
+
+  <rect x="62" y="598" width="546" height="68" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="2"/>
+  <rect x="78" y="614" width="112" height="36" rx="8" fill="#2563EB"/>
+  <text x="134" y="637" text-anchor="middle" class="mono" font-size="13.5" font-weight="800" fill="#FFFFFF">Priority = 0</text>
+  <text x="208" y="626" class="mono" font-size="16" font-weight="800" fill="#1E3A8A">IMC_Default（常规步行与视角）</text>
+  <text x="208" y="650" class="sans step-s">在 NotifyControllerChanged() 中注册的基础操作上下文</text>
+
+  <!-- 下半区右卡：WASD 2D 合成规则 -->
+  <g filter="url(#shadow)">
+    <rect x="726" y="362" width="440" height="328" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <text x="754" y="400" class="sans sec-t" fill="#047857">WASD → Axis2D 向量合成速查</text>
+
+  <!-- 四行键位 -->
+  <rect x="754" y="424" width="384" height="44" rx="10" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <rect x="768" y="432" width="38" height="28" rx="6" fill="#2563EB"/>
+  <text x="787" y="451" text-anchor="middle" class="mono" font-size="15" font-weight="800" fill="#FFFFFF">D</text>
+  <text x="822" y="451" class="sans" font-size="14" font-weight="600" fill="#334155">无 Modifier（默认标量落 X）</text>
+  <text x="1122" y="451" text-anchor="end" class="mono" font-size="14" font-weight="800" fill="#1D4ED8">(+1, 0)</text>
+
+  <rect x="754" y="478" width="384" height="44" rx="10" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <rect x="768" y="486" width="38" height="28" rx="6" fill="#2563EB"/>
+  <text x="787" y="505" text-anchor="middle" class="mono" font-size="15" font-weight="800" fill="#FFFFFF">A</text>
+  <text x="822" y="505" class="mono" font-size="13.5" font-weight="700" fill="#334155">Negate</text>
+  <text x="1122" y="505" text-anchor="end" class="mono" font-size="14" font-weight="800" fill="#1D4ED8">(-1, 0)</text>
+
+  <rect x="754" y="532" width="384" height="44" rx="10" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <rect x="768" y="540" width="38" height="28" rx="6" fill="#059669"/>
+  <text x="787" y="559" text-anchor="middle" class="mono" font-size="15" font-weight="800" fill="#FFFFFF">W</text>
+  <text x="822" y="559" class="mono" font-size="13.5" font-weight="700" fill="#334155">Swizzle (YXZ)</text>
+  <text x="1122" y="559" text-anchor="end" class="mono" font-size="14" font-weight="800" fill="#047857">(0, +1)</text>
+
+  <rect x="754" y="586" width="384" height="44" rx="10" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <rect x="768" y="594" width="38" height="28" rx="6" fill="#059669"/>
+  <text x="787" y="613" text-anchor="middle" class="mono" font-size="15" font-weight="800" fill="#FFFFFF">S</text>
+  <text x="822" y="613" class="mono" font-size="13.5" font-weight="700" fill="#334155">Swizzle (YXZ) + Negate</text>
+  <text x="1122" y="613" text-anchor="end" class="mono" font-size="14" font-weight="800" fill="#047857">(0, -1)</text>
+
+  <rect x="754" y="642" width="384" height="34" rx="8" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="946" y="664" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#92400E">注意顺序：先 Swizzle 换轴，再按需 Negate 取反</text>
+</svg>

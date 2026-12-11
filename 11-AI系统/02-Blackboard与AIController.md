@@ -257,7 +257,9 @@ void AEnemyAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulu
 
 ## 5. NavMesh 导航网格配置
 
-有了行为树和目标坐标，行为树里的 `Move To` 节点仍然可能一步不动、瞬间返回 `Failed`——最常见的原因是场景里**没铺导航网格（NavMesh）**。
+有了行为树和目标坐标，行为树里的 `Move To` 节点仍然可能一步不动、瞬间返回 `Failed`——最常见的原因是场景里**没铺导航网格（NavMesh）**。先用一张 3D 白模关卡图看清绿色 `NavMesh`、障碍物安全边距、AI 双层视觉感知扇形（`SightRadius` / `LoseSightRadius`）与绕障寻路路径之间的关系：
+
+![UE5 AI 空间示意：NavMesh 导航网格与视觉感知（AI Perception）](../assets/images/11-ai-navmesh-perception.webp)
 
 编辑器配置只需 3 步：
 

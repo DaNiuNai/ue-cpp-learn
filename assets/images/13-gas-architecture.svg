@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760">
+  <defs>
+    <style>
+      .sans { font-family: system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif; }
+      .mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+      .title { font-size: 30px; font-weight: 800; fill: #0F172A; }
+      .subtitle { font-size: 16px; font-weight: 500; fill: #64748B; }
+      .box-t { font-size: 18px; font-weight: 800; }
+      .box-s { font-size: 13px; font-weight: 500; fill: #475569; }
+      .tag-pill { font-size: 12.5px; font-weight: 700; fill: #5B21B6; }
+    </style>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#D97706"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#0891B2"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#7C3AED"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="760" rx="18" fill="#F8FAFC"/>
+  <rect x="1" y="1" width="1198" height="758" rx="18" fill="none" stroke="#E2E8F0" stroke-width="2"/>
+
+  <!-- 主标题 -->
+  <text x="600" y="50" text-anchor="middle" class="sans title">UE5 GAS（Gameplay Ability System）五大核心积木闭环</text>
+  <text x="600" y="78" text-anchor="middle" class="sans subtitle">数据驱动的角色属性、技能释放、Buff 效果、状态标签与内置网络预测框架</text>
+
+  <!-- 顶部横跨：5. GameplayTag 全局总线 -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="102" width="1128" height="86" rx="14" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="2"/>
+  </g>
+  <text x="64" y="136" class="sans box-t" fill="#4C1D95">5. GameplayTag（全局层级标签语言 · 贯穿全部组件）</text>
+  <text x="64" y="164" class="sans box-s">用树形命名取代满屏 bool 标志 · 支持层级匹配（HasTag）与精确匹配（HasTagExact）</text>
+
+  <rect x="610" y="118" width="176" height="28" rx="14" fill="#EDE9FE" stroke="#C4B5FD"/>
+  <text x="698" y="137" text-anchor="middle" class="mono tag-pill">InputTag.Ability.Fire</text>
+  <rect x="798" y="118" width="174" height="28" rx="14" fill="#EDE9FE" stroke="#C4B5FD"/>
+  <text x="885" y="137" text-anchor="middle" class="mono tag-pill">Cooldown.Fireball</text>
+  <rect x="984" y="118" width="160" height="28" rx="14" fill="#EDE9FE" stroke="#C4B5FD"/>
+  <text x="1064" y="137" text-anchor="middle" class="mono tag-pill">State.Debuff.Stun</text>
+  <text x="876" y="172" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#6D28D9">UE5 推荐 Native Gameplay Tags（UE_DECLARE / UE_DEFINE_GAMEPLAY_TAG）</text>
+
+  <!-- 紫色虚线从 Tag 总线指向 ASC / GA / GE -->
+  <line x1="352" y1="188" x2="352" y2="240" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arr-purple)"/>
+  <line x1="684" y1="188" x2="684" y2="240" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arr-purple)"/>
+  <line x1="1008" y1="188" x2="1008" y2="240" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arr-purple)"/>
+
+  <!-- 左侧输入触发 -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="294" width="136" height="120" rx="12" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.8"/>
+  </g>
+  <text x="104" y="330" text-anchor="middle" class="sans" font-size="15.5" font-weight="800" fill="#0F172A">Enhanced</text>
+  <text x="104" y="352" text-anchor="middle" class="sans" font-size="15.5" font-weight="800" fill="#0F172A">Input</text>
+  <text x="104" y="382" text-anchor="middle" class="sans" font-size="12.5" fill="#475569">玩家按技能键</text>
+  <text x="104" y="400" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#6D28D9">传 InputTag</text>
+
+  <line x1="172" y1="354" x2="206" y2="354" stroke="#2563EB" stroke-width="3" marker-end="url(#arr-blue)"/>
+
+  <!-- 1. ASC 核心中枢 -->
+  <g filter="url(#shadow)">
+    <rect x="216" y="248" width="276" height="214" rx="14" fill="#EFF6FF" stroke="#2563EB" stroke-width="2.2"/>
+  </g>
+  <text x="354" y="280" text-anchor="middle" class="sans box-t" fill="#1E3A8A">1. ASC 技能总管</text>
+  <text x="354" y="302" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#2563EB">UAbilitySystemComponent</text>
+  <rect x="236" y="316" width="236" height="32" rx="8" fill="#FFFFFF" stroke="#BFDBFE"/>
+  <text x="354" y="337" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#1E40AF">玩家放 PlayerState (Mixed)</text>
+  <rect x="236" y="356" width="236" height="32" rx="8" fill="#FFFFFF" stroke="#BFDBFE"/>
+  <text x="354" y="377" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#1E40AF">AI 小怪放 Character (Minimal)</text>
+  <text x="354" y="416" text-anchor="middle" class="sans box-s">管理技能列表、活跃 GE 与 Tag 计数</text>
+  <text x="354" y="438" text-anchor="middle" class="mono" font-size="10.6" font-weight="700" fill="#1D4ED8">PossessedBy + OnRep_PlayerState 初始化</text>
+
+  <!-- ASC -> GA -->
+  <line x1="492" y1="354" x2="544" y2="354" stroke="#2563EB" stroke-width="3" marker-end="url(#arr-blue)"/>
+  <text x="518" y="342" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#1D4ED8">激活</text>
+
+  <!-- 2. GA 技能逻辑 -->
+  <g filter="url(#shadow)">
+    <rect x="554" y="248" width="268" height="214" rx="14" fill="#FFFFFF" stroke="#3B82F6" stroke-width="2"/>
+  </g>
+  <text x="688" y="280" text-anchor="middle" class="sans box-t" fill="#1D4ED8">2. GA 技能逻辑</text>
+  <text x="688" y="302" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#3B82F6">UGameplayAbility</text>
+  <text x="574" y="334" class="sans box-s">• CanActivate：自动查蓝/CD/眩晕</text>
+  <text x="574" y="360" class="sans box-s">• CommitAbility：扣消耗进冷却</text>
+  <text x="574" y="386" class="sans box-s">• AbilityTask：播蒙太奇 / 等事件</text>
+  <text x="574" y="412" class="sans box-s">• EndAbility：收尾（漏调会卡死）</text>
+  <text x="688" y="444" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#1E40AF">推荐 InstancedPerActor</text>
+
+  <!-- GA -> GE -->
+  <line x1="822" y1="354" x2="874" y2="354" stroke="#D97706" stroke-width="3" marker-end="url(#arr-amber)"/>
+  <text x="848" y="342" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#B45309">施加</text>
+
+  <!-- 3. GE 效果配方 -->
+  <g filter="url(#shadow)">
+    <rect x="884" y="248" width="280" height="214" rx="14" fill="#FFFBEB" stroke="#F59E0B" stroke-width="2"/>
+  </g>
+  <text x="1024" y="280" text-anchor="middle" class="sans box-t" fill="#92400E">3. GE 效果配方</text>
+  <text x="1024" y="302" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#D97706">UGameplayEffect（纯数据资产）</text>
+  <text x="904" y="334" class="sans box-s">• Instant：永久改 BaseValue（扣血）</text>
+  <text x="904" y="360" class="sans box-s">• Duration/Infinite：改 CurrentValue</text>
+  <text x="904" y="386" class="sans box-s">• MMC / ExecCalc：复杂伤害公式</text>
+  <text x="904" y="412" class="sans box-s">• UE 5.3+ 用 Components 挂状态 Tag</text>
+  <text x="1024" y="444" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#B45309">消耗 / 冷却 / Buff / 伤害统一靠它</text>
+
+  <!-- 下半区左侧：4. AttributeSet + UI 联动 -->
+  <g filter="url(#shadow)">
+    <rect x="216" y="528" width="540" height="196" rx="14" fill="#ECFDF5" stroke="#10B981" stroke-width="2.2"/>
+  </g>
+  <text x="242" y="562" class="sans box-t" fill="#065F46">4. AttributeSet（数值属性）</text>
+  <text x="734" y="562" text-anchor="end" class="mono" font-size="12" font-weight="700" fill="#059669">UAttributeSet + REPNOTIFY_Always</text>
+  <text x="242" y="594" class="sans box-s">• 每个属性含 BaseValue（基础值）与 CurrentValue（聚合 Buff 后当前值）</text>
+  <text x="242" y="620" class="sans box-s">• PreAttributeChange 仅做纯数值 Clamp；PostGameplayEffectExecute 结算扣血/死亡</text>
+  <text x="242" y="646" class="sans box-s">• 元属性 IncomingDamage（不复制）：集中收口伤害计算，再统一扣减 Health</text>
+  <rect x="242" y="666" width="488" height="38" rx="8" fill="#FFFFFF" stroke="#A7F3D0"/>
+  <text x="486" y="690" text-anchor="middle" class="sans" font-size="13.5" font-weight="700" fill="#047857">属性变更通过 ASC 委托自动推送给 UMG HUD（零 Property Binding 轮询）</text>
+
+  <!-- GE -> AS 箭头 -->
+  <path d="M 960 462 L 960 498 L 580 498 L 580 518" fill="none" stroke="#059669" stroke-width="3" marker-end="url(#arr-green)"/>
+  <rect x="654" y="484" width="210" height="26" rx="13" fill="#DCFCE7" stroke="#86EFAC"/>
+  <text x="759" y="502" text-anchor="middle" class="sans" font-size="12.5" font-weight="800" fill="#047857">修改属性 / 注入 IncomingDamage</text>
+
+  <!-- AS -> ASC 回环关联 -->
+  <path d="M 354 528 L 354 472" fill="none" stroke="#059669" stroke-width="2.4" stroke-dasharray="6,4" marker-end="url(#arr-green)"/>
+  <text x="342" y="505" text-anchor="end" class="sans" font-size="12.5" font-weight="700" fill="#047857">属性变更通知</text>
+
+  <!-- 下半区右侧：GameplayCue 表现解耦 -->
+  <g filter="url(#shadow)">
+    <rect x="814" y="528" width="350" height="196" rx="14" fill="#ECFEFF" stroke="#06B6D4" stroke-width="2"/>
+  </g>
+  <text x="989" y="564" text-anchor="middle" class="sans box-t" fill="#155E75">GameplayCue（表现解耦层）</text>
+  <text x="989" y="588" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#0891B2">标签必以 GameplayCue. 开头</text>
+  <text x="836" y="622" class="sans box-s">• 负责粒子特效、受击音效、镜头震动</text>
+  <text x="836" y="648" class="sans box-s">• Execute（瞬发）vs Add/Remove（持续）</text>
+  <text x="836" y="674" class="sans box-s">• 服务器只管施加 GE，表现自动跨网同步</text>
+  <text x="836" y="700" class="sans box-s">• 玩法逻辑层与美术表现层彻底零耦合</text>
+
+  <!-- GE -> Cue 虚线箭头 -->
+  <line x1="1068" y1="462" x2="1068" y2="518" stroke="#0891B2" stroke-width="2.8" stroke-dasharray="6,4" marker-end="url(#arr-cyan)"/>
+  <text x="1080" y="496" class="sans" font-size="12.5" font-weight="700" fill="#0891B2">触发表现</text>
+</svg>

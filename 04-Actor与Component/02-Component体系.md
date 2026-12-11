@@ -65,6 +65,10 @@ protected:
 
 ## 2. 构造期挂载：`CreateDefaultSubobject` 与 `SetupAttachment`
 
+以常见的第三人称角色为例，先直观看看 `RootComponent`（根胶囊体）、`USkeletalMeshComponent`（骨骼网格）、`USpringArmComponent` + `UCameraComponent`（弹簧臂相机）以及武器枪口 `Socket`（插槽）在 3D 空间里的嵌套关系：
+
+![ACharacter 组件层级与 Socket（插槽）立体示意](../assets/images/04-character-components-socket.webp)
+
 大多数固定挂在 Actor 上的默认组件都在构造函数中创建并拼装层级：
 
 ```cpp

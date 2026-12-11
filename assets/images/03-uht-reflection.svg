@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720">
+  <defs>
+    <style>
+      .sans { font-family: system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif; }
+      .mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+      .title { font-size: 30px; font-weight: 800; fill: #0F172A; }
+      .subtitle { font-size: 16px; font-weight: 500; fill: #64748B; }
+      .step-hd { font-size: 18px; font-weight: 800; fill: #FFFFFF; }
+      .body { font-size: 14px; font-weight: 500; fill: #334155; }
+      .code { font-size: 13px; font-weight: 600; fill: #1E293B; }
+    </style>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#2563EB"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="720" rx="18" fill="#F8FAFC"/>
+  <rect x="1" y="1" width="1198" height="718" rx="18" fill="none" stroke="#E2E8F0" stroke-width="2"/>
+
+  <!-- 主标题 -->
+  <text x="600" y="52" text-anchor="middle" class="sans title">UHT 反射代码生成管线与 CDO（类默认对象）机制</text>
+  <text x="600" y="80" text-anchor="middle" class="sans subtitle">为什么 UE5 需要宏和 *.generated.h，以及为什么不能用 new 创建 UObject</text>
+
+  <!-- 上半区：三步编译管线 -->
+  <!-- Step 1 -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="114" width="330" height="296" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <path d="M 36 128 Q 36 114 50 114 L 352 114 Q 366 114 366 128 L 366 164 L 36 164 Z" fill="#2563EB"/>
+  <text x="201" y="146" text-anchor="middle" class="sans step-hd">1. 你写的源码（.h / .cpp）</text>
+
+  <rect x="56" y="182" width="290" height="162" rx="10" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="72" y="210" class="mono code" fill="#2563EB">UCLASS()</text>
+  <text x="72" y="234" class="mono code">class UMyObj : public UObject {</text>
+  <text x="88" y="258" class="mono code" fill="#059669">GENERATED_BODY()</text>
+  <text x="88" y="282" class="mono code" fill="#2563EB">UPROPERTY()</text>
+  <text x="88" y="306" class="mono code">TObjectPtr&lt;UItem&gt; Item;</text>
+  <text x="72" y="332" class="mono code" fill="#D97706">#include "MyObj.generated.h"</text>
+  <text x="201" y="376" text-anchor="middle" class="sans" font-size="13.5" font-weight="700" fill="#B45309">*.generated.h 必须是最后一个 #include</text>
+
+  <!-- 箭头 1 -> 2 -->
+  <line x1="366" y1="262" x2="424" y2="262" stroke="#2563EB" stroke-width="3.2" marker-end="url(#arr-blue)"/>
+  <text x="398" y="248" text-anchor="middle" class="sans" font-size="12.5" font-weight="700" fill="#1D4ED8">编译前扫描</text>
+
+  <!-- Step 2 -->
+  <g filter="url(#shadow)">
+    <rect x="434" y="114" width="332" height="296" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <path d="M 434 128 Q 434 114 448 114 L 752 114 Q 766 114 766 128 L 766 164 L 434 164 Z" fill="#D97706"/>
+  <text x="600" y="146" text-anchor="middle" class="sans step-hd">2. UHT（Unreal Header Tool）</text>
+
+  <text x="600" y="196" text-anchor="middle" class="sans body" font-weight="700">解析反射宏，自动生成胶水代码：</text>
+  <rect x="470" y="214" width="260" height="44" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="600" y="241" text-anchor="middle" class="mono" font-size="15" font-weight="800" fill="#92400E">MyObj.generated.h</text>
+  <rect x="470" y="270" width="260" height="44" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="600" y="297" text-anchor="middle" class="mono" font-size="15" font-weight="800" fill="#92400E">MyObj.gen.cpp</text>
+  <text x="600" y="346" text-anchor="middle" class="sans body">注入 StaticClass()、Super 别名、</text>
+  <text x="600" y="370" text-anchor="middle" class="sans body">字段反射元数据与 GC 指针追踪信息</text>
+
+  <!-- 箭头 2 -> 3 -->
+  <line x1="766" y1="262" x2="824" y2="262" stroke="#2563EB" stroke-width="3.2" marker-end="url(#arr-blue)"/>
+  <text x="798" y="248" text-anchor="middle" class="sans" font-size="12.5" font-weight="700" fill="#1D4ED8">合并编译</text>
+
+  <!-- Step 3 -->
+  <g filter="url(#shadow)">
+    <rect x="834" y="114" width="330" height="296" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <path d="M 834 128 Q 834 114 848 114 L 1150 114 Q 1164 114 1164 128 L 1164 164 L 834 164 Z" fill="#059669"/>
+  <text x="999" y="146" text-anchor="middle" class="sans step-hd">3. MSVC / Clang 标准编译</text>
+
+  <text x="999" y="198" text-anchor="middle" class="sans body" font-weight="700">按标准 C++ 正常编译与链接</text>
+  <rect x="868" y="220" width="262" height="50" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.8"/>
+  <text x="999" y="250" text-anchor="middle" class="mono" font-size="14.5" font-weight="800" fill="#065F46">UnrealEditor-MyGame.dll</text>
+
+  <text x="999" y="302" text-anchor="middle" class="sans" font-size="13.5" font-weight="700" fill="#475569">由此解锁四大引擎核心能力：</text>
+  <rect x="862" y="318" width="130" height="32" rx="8" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="927" y="339" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#1D4ED8">编辑器 Details</text>
+  <rect x="1004" y="318" width="130" height="32" rx="8" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="1069" y="339" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#047857">自动 GC 回收</text>
+  <rect x="862" y="360" width="130" height="32" rx="8" fill="#F5F3FF" stroke="#DDD6FE"/>
+  <text x="927" y="381" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#6D28D9">蓝图双向交互</text>
+  <rect x="1004" y="360" width="130" height="32" rx="8" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="1069" y="381" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#B45309">序列化与联机</text>
+
+  <!-- 下半区：CDO 工作机制 -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="438" width="1128" height="248" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <text x="64" y="478" class="sans" font-size="21" font-weight="800" fill="#1E3A8A">运行时 CDO（Class Default Object，类默认对象）工作方式</text>
+
+  <!-- 三个串联节点 -->
+  <rect x="64" y="502" width="234" height="84" rx="12" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.8"/>
+  <text x="181" y="538" text-anchor="middle" class="sans" font-size="16.5" font-weight="800" fill="#1E3A8A">模块启动加载</text>
+  <text x="181" y="564" text-anchor="middle" class="sans" font-size="13.5" fill="#475569">尚未进入任何运行关卡</text>
+
+  <line x1="298" y1="544" x2="352" y2="544" stroke="#2563EB" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <rect x="362" y="502" width="376" height="84" rx="12" fill="#DBEAFE" stroke="#3B82F6" stroke-width="2"/>
+  <text x="550" y="538" text-anchor="middle" class="sans" font-size="16.5" font-weight="800" fill="#1E3A8A">自动构造全局唯一的 CDO 模板</text>
+  <text x="550" y="564" text-anchor="middle" class="sans" font-size="13.5" fill="#334155">调用无参默认构造函数，保存各成员初始值</text>
+
+  <line x1="738" y1="544" x2="792" y2="544" stroke="#2563EB" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <rect x="802" y="502" width="334" height="84" rx="12" fill="#ECFDF5" stroke="#10B981" stroke-width="2"/>
+  <text x="969" y="538" text-anchor="middle" class="sans" font-size="16.5" font-weight="800" fill="#065F46">NewObject / SpawnActor 建实例</text>
+  <text x="969" y="564" text-anchor="middle" class="sans" font-size="13.5" fill="#334155">先从 CDO 拷贝默认属性，再跑运行期初始化</text>
+
+  <!-- 推论警示条 -->
+  <rect x="64" y="610" width="1072" height="52" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="600" y="641" text-anchor="middle" class="sans" font-size="15" font-weight="700" fill="#92400E">推论：禁止栈上创建或 new UObject · 禁止带业务参数的构造函数 · 构造期绝不做 GetWorld() 场景逻辑</text>
+</svg>

@@ -17,17 +17,9 @@
 - **序列化与蓝图**：自动把对象存成 `.uasset` 资源或游戏存档，以及让蓝图能直接读写 C++ 字段、调用 C++ 函数。
 - **网络同步**：按字段把服务器上的对象状态同步给客户端。
 
-这些全都需要**运行时反射（Reflection）**。标准 C++ 没有，Epic 的做法很直接：**在真正调用 C++ 编译器之前，先跑一个叫 UHT（Unreal Header Tool）的预处理器。**
+这些全都需要**运行时反射（Reflection）**。标准 C++ 没有，Epic 的做法很直接：**在真正调用 C++ 编译器之前，先跑一个叫 UHT（Unreal Header Tool）的预处理器**，并在模块加载时为每个类创建全局唯一的默认模板对象（CDO）：
 
-```text
-你的 .h 文件（带 UCLASS / UPROPERTY / UFUNCTION 宏）
-        │
-        ▼  1. UHT 扫描源码
-自动生成 xxx.generated.h + xxx.gen.cpp（塞满反射元数据与胶水代码）
-        │
-        ▼  2. 交给 MSVC / Clang
-正常按标准 C++ 编译链接
-```
+![UHT 反射代码生成管线与 CDO（类默认对象）机制](../assets/images/03-uht-reflection.svg)
 
 这就是 UE 反射系统的全部秘密——没有黑魔法，本质就是**靠代码生成补齐 C++ 缺失的反射**，而 `UObject` 就是这套反射与内存管理体系的公共基类。
 

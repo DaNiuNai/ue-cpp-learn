@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760">
+  <defs>
+    <style>
+      .sans { font-family: system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif; }
+      .mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+      .title { font-size: 30px; font-weight: 800; fill: #0F172A; }
+      .subtitle { font-size: 16px; font-weight: 500; fill: #64748B; }
+      .cls-title { font-size: 18px; font-weight: 800; fill: #0F172A; }
+      .cls-desc { font-size: 13.5px; font-weight: 500; fill: #475569; }
+      .pill { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; }
+      .sec-lbl { font-size: 14px; font-weight: 700; fill: #FFFFFF; }
+    </style>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#64748B"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="760" rx="18" fill="#F8FAFC"/>
+  <rect x="1" y="1" width="1198" height="758" rx="18" fill="none" stroke="#E2E8F0" stroke-width="2"/>
+
+  <!-- 标题 -->
+  <text x="600" y="52" text-anchor="middle" class="sans title">UE5 Gameplay Framework：按下 Play 之后的组装全景</text>
+  <text x="600" y="80" text-anchor="middle" class="sans subtitle">按生命周期、工程职责与联机可见性拆分的 8 大核心类</text>
+
+  <!-- 第 1 层：UGameInstance -->
+  <g filter="url(#shadow)">
+    <rect x="180" y="102" width="840" height="92" rx="14" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="2"/>
+  </g>
+  <text x="210" y="138" class="sans cls-title" fill="#4C1D95">UGameInstance（全局游戏实例）</text>
+  <rect x="854" y="116" width="144" height="28" rx="14" fill="#7C3AED"/>
+  <text x="926" y="135" text-anchor="middle" class="sans pill">跨关卡不销毁</text>
+  <text x="210" y="170" class="sans cls-desc">贯穿整个游戏进程 · 存放登录态、音量/画质设置、跨关卡数据、存档与联网会话子系统</text>
+
+  <!-- 向下连接箭头 -->
+  <line x1="600" y1="194" x2="600" y2="232" stroke="#2563EB" stroke-width="3" marker-end="url(#arr-blue)"/>
+  <text x="616" y="218" class="sans" font-size="13" font-weight="600" fill="#2563EB">加载地图 (.umap)</text>
+
+  <!-- 第 2 层外框：UWorld / ULevel -->
+  <rect x="34" y="240" width="1132" height="492" rx="18" fill="#FFFFFF" stroke="#3B82F6" stroke-width="2" stroke-dasharray="9,6"/>
+  <text x="60" y="276" class="sans" font-size="20" font-weight="800" fill="#1E3A8A">UWorld / ULevel（当前运行世界与关卡 · 切关销毁重建）</text>
+
+  <!-- 规则与战局层背景分组 -->
+  <rect x="58" y="294" width="1084" height="150" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="74" y="306" width="132" height="26" rx="6" fill="#475569"/>
+  <text x="140" y="324" text-anchor="middle" class="sans sec-lbl">规则与战局层</text>
+
+  <!-- AGameModeBase -->
+  <g filter="url(#shadow)">
+    <rect x="74" y="342" width="490" height="86" rx="12" fill="#FEF2F2" stroke="#EF4444" stroke-width="2"/>
+  </g>
+  <text x="96" y="376" class="sans cls-title" fill="#991B1B">AGameModeBase（裁判 / 规则）</text>
+  <rect x="454" y="355" width="94" height="26" rx="13" fill="#DC2626"/>
+  <text x="501" y="373" text-anchor="middle" class="sans pill">仅服务器</text>
+  <text x="96" y="408" class="sans cls-desc">决定默认角色/控制器类、控制玩家出生复活、刷怪与胜负判定</text>
+
+  <!-- 箭头 GM -> GS -->
+  <line x1="564" y1="385" x2="626" y2="385" stroke="#2563EB" stroke-width="2.6" marker-end="url(#arr-blue)"/>
+
+  <!-- AGameStateBase -->
+  <g filter="url(#shadow)">
+    <rect x="636" y="342" width="488" height="86" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="2"/>
+  </g>
+  <text x="658" y="376" class="sans cls-title" fill="#1E40AF">AGameStateBase（全局记分板）</text>
+  <rect x="1014" y="355" width="94" height="26" rx="13" fill="#2563EB"/>
+  <text x="1061" y="373" text-anchor="middle" class="sans pill">全员同步</text>
+  <text x="658" y="408" class="sans cls-desc">向全员同步公开的战局状态：剩余时间、队伍比分、当前波次</text>
+
+  <!-- 玩家与肉身层背景分组 -->
+  <rect x="58" y="458" width="1084" height="258" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="74" y="468" width="132" height="26" rx="6" fill="#475569"/>
+  <text x="140" y="486" text-anchor="middle" class="sans sec-lbl">玩家与肉身层</text>
+
+  <!-- APlayerController -->
+  <g filter="url(#shadow)">
+    <rect x="74" y="502" width="430" height="82" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="2"/>
+  </g>
+  <text x="96" y="534" class="sans cls-title" fill="#1E40AF">APlayerController（玩家大脑）</text>
+  <text x="96" y="565" class="sans cls-desc">接管键鼠输入、管镜头与 UI；角色死后或换载具仍不销毁</text>
+
+  <!-- APlayerState -->
+  <g filter="url(#shadow)">
+    <rect x="656" y="502" width="468" height="82" rx="12" fill="#ECFEFF" stroke="#06B6D4" stroke-width="2"/>
+  </g>
+  <text x="678" y="534" class="sans cls-title" fill="#155E75">APlayerState（个人档案）</text>
+  <rect x="944" y="514" width="164" height="26" rx="13" fill="#0891B2"/>
+  <text x="1026" y="532" text-anchor="middle" class="sans pill">重生不丢 · 全员同步</text>
+  <text x="678" y="565" class="sans cls-desc">昵称、击杀/死亡数、Ping、玩家级 GAS 属性与技能</text>
+
+  <!-- 虚线关联 PC -> PS -->
+  <line x1="504" y1="543" x2="646" y2="543" stroke="#64748B" stroke-width="2.2" stroke-dasharray="6,5" marker-end="url(#arr-slate)"/>
+  <text x="575" y="533" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#64748B">绑定档案</text>
+
+  <!-- AHUD / UUserWidget -->
+  <g filter="url(#shadow)">
+    <rect x="74" y="622" width="430" height="80" rx="12" fill="#FFFBEB" stroke="#F59E0B" stroke-width="2"/>
+  </g>
+  <text x="96" y="654" class="sans cls-title" fill="#92400E">AHUD / UUserWidget（2D 界面）</text>
+  <rect x="372" y="633" width="118" height="26" rx="13" fill="#D97706"/>
+  <text x="431" y="651" text-anchor="middle" class="sans pill">仅本地客户端</text>
+  <text x="96" y="684" class="sans cls-desc">血条、准星、背包与菜单展示（只做表现，不存核心玩法状态）</text>
+
+  <!-- 向下箭头 PC -> HUD -->
+  <line x1="230" y1="584" x2="230" y2="614" stroke="#2563EB" stroke-width="2.4" marker-end="url(#arr-blue)"/>
+  <text x="242" y="606" class="sans" font-size="12" font-weight="600" fill="#2563EB">创建管理 UI</text>
+
+  <!-- APawn / ACharacter -->
+  <g filter="url(#shadow)">
+    <rect x="656" y="622" width="468" height="80" rx="12" fill="#ECFDF5" stroke="#10B981" stroke-width="2"/>
+  </g>
+  <text x="678" y="654" class="sans cls-title" fill="#065F46">APawn / ACharacter（物理肉身）</text>
+  <text x="678" y="684" class="sans cls-desc">场景中的 3D 模型、碰撞体、移动控制、动画与当前实体</text>
+
+  <!-- 折线粗绿箭头 PC -> Possess -> Pawn -->
+  <path d="M 430 584 L 430 604 L 560 604 L 560 662 L 646 662" fill="none" stroke="#059669" stroke-width="3" marker-end="url(#arr-green)"/>
+  <rect x="514" y="618" width="128" height="26" rx="13" fill="#DCFCE7" stroke="#86EFAC" stroke-width="1"/>
+  <text x="578" y="636" text-anchor="middle" class="sans" font-size="12.5" font-weight="800" fill="#047857">Possess 附身</text>
+</svg>

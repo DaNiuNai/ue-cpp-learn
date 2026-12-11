@@ -10,35 +10,11 @@
 
 在编辑器里点击 **Play**（或双击打开打包后的游戏）时，UE5 会按固定顺序把下面整套骨架组装起来：
 
-```text
-[1] 启动游戏进程
-     └── 创建全局唯一的 UGameInstance（贯穿整个游戏运行，切换地图也不会销毁）
-           │
-           ▼
-[2] 加载起始地图（.umap）
-     └── 创建当前运行中的 UWorld（世界容器，内含主关卡 ULevel 及所有场景 Actor）
-           │
-           ▼
-[3] 读取该地图配置的 AGameModeBase（裁判 / 规则制定者）
-     ├── 自动创建 AGameStateBase（向全员公开的战局记分板：倒计时、红蓝比分、波次）
-     └── 玩家接入游戏（本地玩家或联机客户端连入）
-           │
-           ▼
-[4] 为玩家分配“意志”与“档案”
-     ├── 创建 APlayerController（玩家的大脑与遥控器：接管键鼠输入、管镜头、管 UI）
-     └── 创建 APlayerState（该玩家的公开档案：昵称、击杀数、Ping、重生不丢的属性）
-           │
-           ▼
-[5] 生成“物理肉身”并建立控制
-     ├── 在关卡的 PlayerStart 位置生成默认 APawn / ACharacter（游戏里的角色实体）
-     ├── 调用 PlayerController->Possess(Pawn) ──► 大脑附身到肉身上！
-     └── 本地玩家初始化 AHUD / UUserWidget（画出血条、准星等屏幕界面）
-           │
-           ▼
-[6] 依次触发所有对象的 BeginPlay()，进入 0.1 节提到的每帧主循环 Tick！
-```
+![UE5 Gameplay Framework：按下 Play 之后的组装全景](../assets/images/00-gameplay-framework.svg)
 
-只要把这条链条印在脑子里，以后看到任何 UE5 项目代码，你一眼就能看明白它处于链条的哪一环。
+整条启动链条共 6 步：启动进程创建跨关卡存活的 **`UGameInstance`** → 加载 `.umap` 地图构建 **`UWorld / ULevel`** → 读取 **`AGameModeBase`** 并同步生成 **`AGameStateBase`** → 为玩家创建大脑 **`APlayerController`** 与档案 **`APlayerState`** → 在 `PlayerStart` 生成肉身 **`APawn / ACharacter`** 并调用 **`Possess()`** 附身，同时本地初始化 **`AHUD / UUserWidget`** → 依次触发 `BeginPlay()` 进入每帧 `Tick`。
+
+只要把这张图印在脑子里，以后看到任何 UE5 项目代码，你一眼就能看明白它处于链条的哪一环。
 
 ---
 

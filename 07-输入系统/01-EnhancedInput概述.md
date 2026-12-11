@@ -23,26 +23,9 @@
 
 ## 2. 核心数据流与四大积木
 
-从玩家按下键盘或推摇杆，到你的 C++ 回调函数被执行，整条管线分为六个阶段：
+从玩家按下键盘或推摇杆，到你的 C++ 回调函数被执行，整条管线与上下文堆栈如下图所示：
 
-```text
-硬件输入（键盘 / 鼠标 / 手柄 FKey）
-        │
-        ▼
-InputMappingContext (IMC)   ← 按键映射到动作 + 多套上下文按优先级叠栈
-        │
-        ▼
-Modifiers（修饰器管线）      ← 数值变换：死区、取反、轴交换(Swizzle)、缩放、平滑
-        │
-        ▼
-Triggers（触发器状态机）     ← 条件判定：按下、松开、按住、长按(Hold)、连点、组合键
-        │
-        ▼
-InputAction (IA)            ← 语义化的抽象动作资产（定义 ValueType：Bool/1D/2D/3D）
-        │
-        ▼
-UEnhancedInputComponent     ← 通过 BindAction 将 IA + ETriggerEvent 路由到 C++ 回调
-```
+![Enhanced Input 数据流与 IMC 优先级堆栈](../assets/images/07-enhanced-input-flow.svg)
 
 记住各核心类的职责边界，后面写代码绝不会乱：
 

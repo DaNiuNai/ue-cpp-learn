@@ -64,6 +64,10 @@ MyCharacter->ServerInteractWithActor(ChestActor);
 
 ## 3. 三种 RPC 的真实路由规则
 
+先用一张总览图看清 **Owning Client、权威 Server、Other Clients** 三端之间四条通信通道的流向与边界：
+
+![UE5 多人网络通信全景：RPC 路由与单向属性同步](../assets/images/12-network-rpc-routing.svg)
+
 UE5 提供三种 RPC：`Server`、`Client`、`NetMulticast`。它们的行为取决于**谁调用它**以及**归属权**：
 
 | RPC 类型 | 发起方是服务器 | 发起方是拥有者客户端 | 发起方是非拥有者客户端 | 典型用途 |

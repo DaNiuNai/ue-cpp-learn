@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760">
+  <defs>
+    <style>
+      .sans { font-family: system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif; }
+      .mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+      .title { font-size: 30px; font-weight: 800; fill: #0F172A; }
+      .subtitle { font-size: 16px; font-weight: 500; fill: #64748B; }
+      .card-title { font-size: 21px; font-weight: 700; }
+      .node-title { font-size: 16px; font-weight: 700; fill: #0F172A; }
+      .node-sub { font-size: 13.5px; font-weight: 500; fill: #475569; }
+      .badge-txt { font-size: 13px; font-weight: 700; }
+      .warn-txt { font-size: 14px; font-weight: 700; fill: #991B1B; }
+    </style>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <!-- 背景 -->
+  <rect x="0" y="0" width="1200" height="760" rx="18" fill="#F8FAFC"/>
+  <rect x="1" y="1" width="1198" height="758" rx="18" fill="none" stroke="#E2E8F0" stroke-width="2"/>
+
+  <!-- 主标题 -->
+  <text x="600" y="54" text-anchor="middle" class="sans title">UE5 运行核心：游戏主循环与三层开发工作流</text>
+  <text x="600" y="84" text-anchor="middle" class="sans subtitle">控制反转（引擎主循环驱动你的代码） · 代码骨架与资产数据彻底解耦</text>
+
+  <!-- 左侧卡片：游戏主循环 -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="114" width="554" height="612" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <text x="313" y="154" text-anchor="middle" class="sans card-title" fill="#1D4ED8">一帧内主循环（~16.6ms @ 60 FPS）</text>
+
+  <!-- 中心标识 -->
+  <circle cx="313" cy="395" r="56" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="2"/>
+  <text x="313" y="390" text-anchor="middle" class="mono" font-size="22" font-weight="800" fill="#1E40AF">UE5</text>
+  <text x="313" y="413" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#3B82F6">FEngineLoop</text>
+
+  <!-- 6个顺时针步骤节点 -->
+  <!-- 1. 顶部 -->
+  <rect x="213" y="182" width="200" height="64" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.8"/>
+  <text x="313" y="209" text-anchor="middle" class="sans node-title">1. 采集输入</text>
+  <text x="313" y="232" text-anchor="middle" class="sans node-sub">键盘 / 鼠标 / 手柄</text>
+
+  <!-- 2. 右上 -->
+  <rect x="378" y="286" width="190" height="64" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.8"/>
+  <text x="473" y="313" text-anchor="middle" class="sans node-title">2. 网络收包</text>
+  <text x="473" y="336" text-anchor="middle" class="sans node-sub">RPC / 属性同步</text>
+
+  <!-- 3. 右下 -->
+  <rect x="378" y="438" width="190" height="64" rx="12" fill="#DBEAFE" stroke="#2563EB" stroke-width="2"/>
+  <text x="473" y="465" text-anchor="middle" class="sans node-title">3. 逻辑更新</text>
+  <text x="473" y="488" text-anchor="middle" class="sans node-sub">Actor / Component Tick</text>
+
+  <!-- 4. 底部 -->
+  <rect x="213" y="542" width="200" height="64" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.8"/>
+  <text x="313" y="569" text-anchor="middle" class="sans node-title">4. 物理与碰撞</text>
+  <text x="313" y="592" text-anchor="middle" class="sans node-sub">Hit / Overlap 回调</text>
+
+  <!-- 5. 左下 -->
+  <rect x="58" y="438" width="190" height="64" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.8"/>
+  <text x="153" y="465" text-anchor="middle" class="sans node-title">5. 动画求值</text>
+  <text x="153" y="488" text-anchor="middle" class="sans node-sub">工作线程计算骨骼</text>
+
+  <!-- 6. 左上 -->
+  <rect x="58" y="286" width="190" height="64" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.8"/>
+  <text x="153" y="313" text-anchor="middle" class="sans node-title">6. 渲染提交</text>
+  <text x="153" y="336" text-anchor="middle" class="sans node-sub">GPU 绘制本帧画面</text>
+
+  <!-- 顺时针弧线连接箭头 -->
+  <path d="M 413 216 Q 468 232 473 278" fill="none" stroke="#2563EB" stroke-width="2.4" marker-end="url(#arr-blue)"/>
+  <path d="M 473 350 L 473 429" fill="none" stroke="#2563EB" stroke-width="2.4" marker-end="url(#arr-blue)"/>
+  <path d="M 473 502 Q 468 552 421 568" fill="none" stroke="#2563EB" stroke-width="2.4" marker-end="url(#arr-blue)"/>
+  <path d="M 213 568 Q 158 552 153 510" fill="none" stroke="#2563EB" stroke-width="2.4" marker-end="url(#arr-blue)"/>
+  <path d="M 153 438 L 153 359" fill="none" stroke="#2563EB" stroke-width="2.4" marker-end="url(#arr-blue)"/>
+  <!-- 虚线回环：下一帧 -->
+  <path d="M 153 286 Q 158 232 205 216" fill="none" stroke="#2563EB" stroke-width="2.4" stroke-dasharray="6,5" marker-end="url(#arr-blue)"/>
+  <rect x="86" y="206" width="70" height="26" rx="13" fill="#DBEAFE"/>
+  <text x="121" y="224" text-anchor="middle" class="sans badge-txt" fill="#1D4ED8">下一帧</text>
+
+  <!-- 左侧底部警示条 -->
+  <rect x="58" y="642" width="510" height="60" rx="10" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.5"/>
+  <text x="313" y="667" text-anchor="middle" class="sans warn-txt">铁律：绝不在 Tick 中写死循环或阻塞等待（会冻住整个游戏画面）</text>
+  <text x="313" y="689" text-anchor="middle" class="sans" font-size="13" fill="#B91C1C">所有随时间变化的位移/旋转必须乘以 DeltaTime，保证不同帧率速度一致</text>
+
+  <!-- 右侧卡片：三层工作流 -->
+  <g filter="url(#shadow)">
+    <rect x="610" y="114" width="554" height="612" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  </g>
+  <text x="887" y="154" text-anchor="middle" class="sans card-title" fill="#047857">代码与资产的三层协作工作流</text>
+
+  <!-- 第 1 层 -->
+  <rect x="642" y="182" width="490" height="126" rx="14" fill="#EFF6FF" stroke="#3B82F6" stroke-width="2"/>
+  <rect x="662" y="202" width="76" height="86" rx="10" fill="#2563EB"/>
+  <text x="700" y="242" text-anchor="middle" class="mono" font-size="22" font-weight="800" fill="#FFFFFF">C++</text>
+  <text x="700" y="266" text-anchor="middle" class="mono" font-size="12" fill="#DBEAFE">.h / .cpp</text>
+  <text x="760" y="218" class="sans" font-size="18.5" font-weight="800" fill="#1E3A8A">第 1 层：C++ 基类骨架</text>
+  <text x="760" y="247" class="sans node-sub">• 编写核心玩法算法、组件结构与性能热点</text>
+  <text x="760" y="274" class="sans node-sub">• 用 UPROPERTY() 暴露可调参数槽位（不硬编码路径）</text>
+
+  <!-- 箭头 1->2 -->
+  <line x1="887" y1="308" x2="887" y2="360" stroke="#059669" stroke-width="3" marker-end="url(#arr-green)"/>
+  <rect x="905" y="320" width="150" height="28" rx="14" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1"/>
+  <text x="980" y="339" text-anchor="middle" class="sans badge-txt" fill="#047857">编辑器派生蓝图子类</text>
+
+  <!-- 第 2 层 -->
+  <rect x="642" y="370" width="490" height="126" rx="14" fill="#ECFDF5" stroke="#10B981" stroke-width="2"/>
+  <rect x="662" y="390" width="76" height="86" rx="10" fill="#059669"/>
+  <text x="700" y="430" text-anchor="middle" class="sans" font-size="19" font-weight="800" fill="#FFFFFF">BP</text>
+  <text x="700" y="454" text-anchor="middle" class="mono" font-size="11.5" fill="#D1FAE5">.uasset</text>
+  <text x="760" y="406" class="sans" font-size="18.5" font-weight="800" fill="#065F46">第 2 层：蓝图子类（模具）</text>
+  <text x="760" y="435" class="sans node-sub">• 指定具体的 3D 模型、材质、动画与音效资产</text>
+  <text x="760" y="462" class="sans node-sub">• 在 Class Defaults 统一配置该类默认值（改模具全生效）</text>
+
+  <!-- 箭头 2->3 -->
+  <line x1="887" y1="496" x2="887" y2="548" stroke="#059669" stroke-width="3" marker-end="url(#arr-green)"/>
+  <rect x="905" y="508" width="176" height="28" rx="14" fill="#FFFBEB" stroke="#FDE68A" stroke-width="1"/>
+  <text x="993" y="527" text-anchor="middle" class="sans badge-txt" fill="#B45309">拖入关卡 / SpawnActor</text>
+
+  <!-- 第 3 层 -->
+  <rect x="642" y="558" width="490" height="144" rx="14" fill="#FFFBEB" stroke="#F59E0B" stroke-width="2"/>
+  <rect x="662" y="582" width="76" height="94" rx="10" fill="#D97706"/>
+  <text x="700" y="625" text-anchor="middle" class="sans" font-size="18" font-weight="800" fill="#FFFFFF">实例</text>
+  <text x="700" y="649" text-anchor="middle" class="mono" font-size="11.5" fill="#FEF3C7">Instance</text>
+  <text x="760" y="594" class="sans" font-size="18.5" font-weight="800" fill="#92400E">第 3 层：关卡中的对象实例</text>
+  <text x="760" y="624" class="sans node-sub">• 场景里真正存在并运行的单个 Actor（如第 3 只哥布林）</text>
+  <text x="760" y="651" class="sans node-sub">• 在 Instance Details 可单独微调某一只的坐标或血量</text>
+  <text x="760" y="678" class="sans" font-size="12.5" font-weight="600" fill="#B45309">提示：绝不在系统文件夹直接拖动 .uasset，须在编辑器内操作</text>
+</svg>
